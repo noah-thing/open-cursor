@@ -74,6 +74,8 @@ jobs:
           (cd build && npm ci)
           node build/npm/preinstall.ts
           npm ci
+      - name: Stamp release tag into product.json
+        run: node scripts/open-cursor/stamp-release.mjs "${{ inputs.tag }}"
       - name: Build extension
         run: cd extensions/open-cursor && npm ci && npm run build
       - name: Package DMG
@@ -121,6 +123,8 @@ jobs:
           Push-Location build; npm ci; if ($LASTEXITCODE) { exit 1 }; Pop-Location
           npm ci
           if ($LASTEXITCODE) { exit 1 }
+      - name: Stamp release tag into product.json
+        run: node scripts/open-cursor/stamp-release.mjs "${{ inputs.tag }}"
       - name: Build extension
         run: |
           Push-Location extensions/open-cursor
@@ -202,12 +206,24 @@ jobs:
           source ./build/azure-pipelines/linux/setup-env.sh
           node build/npm/preinstall.ts
           npm ci
+      - name: Stamp release tag into product.json
+        run: node scripts/open-cursor/stamp-release.mjs "${{ inputs.tag }}"
       - name: Build extension
         run: cd extensions/open-cursor && npm ci && npm run build
       - name: Build client
         run: |
           set -e
           npm run gulp "vscode-linux-${{ matrix.arch }}-min"
+      - name: Build server (what a Windows client installs into WSL)
+        run: |
+          set -e
+          npm run gulp "vscode-reh-linux-${{ matrix.arch }}-min"
+          mkdir -p dist-out
+          tar -C .. -czf "dist-out/OpenCursor-server-linux-${{ matrix.arch }}-${{ inputs.tag }}.tar.gz" "vscode-reh-linux-${{ matrix.arch }}"
+          rm -rf "../vscode-reh-linux-${{ matrix.arch }}"
+          ls -lh dist-out
+      - name: Free intermediates
+        run: |
           # The bundles are inside VSCode-linux-<arch> now; free the intermediates.
           rm -rf out-build out-vscode-min out-vscode-reh-min out-vscode-reh-web-min .build/extensions .build/electron
           df -h /
@@ -278,6 +294,17 @@ jobs:
             rpm -qlp "$rpm" | grep -E "desktop|pixmaps"
             echo "icon sha: $(sha256sum "$d/deb-root/usr/share/pixmaps/open-cursor.png" | cut -c1-16) repo: $(sha256sum resources/linux/code.png 2>/dev/null | cut -c1-16)"
           done
+      - name: Server starts and matches the client commit
+        run: |
+          set -e
+          srv=$(ls assets/OpenCursor-server-linux-x64-*.tar.gz)
+          mkdir -p server && tar -xzf "$srv" -C server --strip-components 1
+          ./server/bin/open-cursor-server --version | tee server-version.txt
+          client_commit=$(tar -xzOf "$(ls assets/OpenCursor-*-linux-x64.tar.gz | grep -v server)" --wildcards '*/resources/app/product.json' | jq -r .commit)
+          server_commit=$(jq -r .commit server/product.json)
+          echo "client $client_commit server $server_commit"
+          [ "$client_commit" = "$server_commit" ]
+          jq -e '.release and .serverDownloadUrlTemplate' server/product.json
       - name: Install with install.sh (apt path)
         run: |
           set -e
