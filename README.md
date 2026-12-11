@@ -73,6 +73,10 @@ Builds are not signed yet, so the first launch of a downloaded file needs one ex
 - **macOS:** open the app once, then System Settings > Privacy & Security > Open Anyway.
 - **Windows:** on the SmartScreen prompt, choose More info > Run anyway.
 
+### WSL
+
+On Windows, install OpenCursor in Windows, not inside WSL. Click the remote button at the bottom left and choose Connect to WSL. OpenCursor installs its server into the distro the first time (the `OpenCursor-server-linux-*.tar.gz` file of the same release) and runs the agent, the terminal and the CLI agents inside WSL, against your Linux files. Connecting uses the bundled [Open Remote - WSL](https://github.com/jeanp413/open-remote-wsl) extension.
+
 ## Features
 
 <table>

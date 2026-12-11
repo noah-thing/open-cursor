@@ -13,6 +13,7 @@
 	"serverLicensePrompt": "",
 	"serverApplicationName": "open-cursor-server",
 	"serverDataFolderName": ".open-cursor-server",
+	"serverDownloadUrlTemplate": "https://github.com/noah-thing/open-cursor/releases/download/${release}/OpenCursor-server-${os}-${arch}-${release}.tar.gz",
 	"tunnelApplicationName": "open-cursor-tunnel",
 	"win32DirName": "OpenCursor",
 	"win32NameVersion": "OpenCursor",
@@ -84,8 +85,34 @@
 				},
 				"publisherDisplayName": "Microsoft"
 			}
+		},
+		{
+			"name": "jeanp413.open-remote-wsl",
+			"version": "0.0.5",
+			"sha256": "f1025d8a2cf7a2e9b2876bf11d7c97180e597f90a722722c22a94c0d5975a355",
+			"repo": "https://github.com/jeanp413/open-remote-wsl",
+			"platforms": [
+				"win32"
+			],
+			"clientOnly": true,
+			"metadata": {
+				"id": "85cc8d73-323e-4b6c-8b8b-cdf0f6800249",
+				"publisherId": {
+					"publisherId": "82e59b79-acc5-4a5b-81cb-9303cbdc05cb",
+					"publisherName": "jeanp413",
+					"displayName": "jeanp413",
+					"flags": "verified"
+				},
+				"publisherDisplayName": "jeanp413"
+			}
 		}
 	],
+	"extensionEnabledApiProposals": {
+		"jeanp413.open-remote-wsl": [
+			"resolvers",
+			"contribViewsRemote"
+		]
+	},
 	"trustedExtensionAuthAccess": {
 		"github": [
 			"GitHub.copilot-chat"
