@@ -73,6 +73,10 @@ Builds are not signed yet, so the first launch of a downloaded file needs one ex
 - **macOS:** open the app once, then System Settings > Privacy & Security > Open Anyway.
 - **Windows:** on the SmartScreen prompt, choose More info > Run anyway.
 
+### WSL
+
+On Windows, install OpenCursor in Windows, not inside WSL. Click the remote button at the bottom left and choose Connect to WSL. OpenCursor installs its server into the distro the first time (the `OpenCursor-server-linux-*.tar.gz` file of the same release) and runs the agent, the terminal and the CLI agents inside WSL, against your Linux files. Connecting uses the bundled [Open Remote - WSL](https://github.com/jeanp413/open-remote-wsl) extension.
+
 ## Features
 
 <table>
@@ -97,8 +101,8 @@ Builds are not signed yet, so the first launch of a downloaded file needs one ex
     <td><code>@</code> files, folders, symbols, git changes, lints, terminal output, docs, the web and earlier chats, or paste images. A local index of your codebase powers semantic search.</td>
   </tr>
   <tr>
-    <td><b>Rules and MCP</b></td>
-    <td>Rules from <code>.open-cursor/rules</code>, <code>AGENTS.md</code> and <code>CLAUDE.md</code>, your own slash commands, and any MCP server. Cursor projects work as they are.</td>
+    <td><b>Rules, skills and MCP</b></td>
+    <td>Rules from <code>.open-cursor/rules</code>, <code>AGENTS.md</code> and <code>CLAUDE.md</code>, the skills you have for Claude Code, Codex or Cursor, your own slash commands, and any MCP server. Cursor projects work as they are.</td>
   </tr>
   <tr>
     <td><b>Help</b></td>
