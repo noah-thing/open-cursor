@@ -69,7 +69,10 @@ The Denylist always asks. File edits never ask in any level. Claude Code follows
 - Codebase search uses a local index of the workspace: Settings > Indexing turns it on, sets the embedding model and rebuilds it. Without an embedding model it falls back to keyword search. [Indexing](opencursor:settings/indexing)
 
 ## Slash commands
-Type / in the box. Built in: /new, /clear, /summarize (compress a long chat), /plan, /ask, /agent, /debug, /model name, /rules. Your own commands are markdown files whose text becomes the prompt; create and edit them in Settings > Commands. [Commands](opencursor:settings/commands)
+Type / in the box. Built in: /new, /clear, /summarize (compress a long chat), /plan, /ask, /agent, /debug, /model name, /rules. Your own commands are markdown files whose text becomes the prompt; create and edit them in Settings > Commands and skills. [Commands](opencursor:settings/commands)
+
+## Skills
+A skill is a folder with a SKILL.md that explains how to do one kind of task. OpenCursor finds them in .open-cursor/skills, .agents/skills, .claude/skills, .cursor/skills and .codex/skills, in the project and in the home folder. The agent loads one by itself when its description fits the task. To choose one, type $ (skills only) or / in the box. Settings > Commands and skills lists them all. [Skills](opencursor:settings/commands)
 
 ## Rules
 Standing instructions the agent reads every turn. Settings > Rules has User rules (free text for every project) and project rules. Rules in .open-cursor/rules, .cursor/rules, AGENTS.md, CLAUDE.md and .cursorrules are picked up as they are. [Rules](opencursor:settings/rules)

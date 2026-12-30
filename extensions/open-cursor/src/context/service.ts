@@ -63,21 +63,24 @@ export function createContextService(ctx: vscode.ExtensionContext): IContextServ
 	return {
 		onDidChangeRules: rules.onDidChange,
 		async getRules(filePaths) {
-			const selected = await rules.select(filePaths);
-			return selected.map(r => ({
+			const selected = (await rules.select(filePaths)).map(r => ({
 				name: r.name,
 				source: r.source,
 				content: r.content,
 				description: r.description,
 				agentRequested: r.kind === 'agent' ? true : undefined,
 			}));
+			const skills = (await rules.getSkills()).filter(s => s.skill?.auto && !selected.some(r => r.name === s.name));
+			return [...selected, ...skills.map(({ name, source, content, description }) => ({ name, source, content, description, agentRequested: true, skill: true }))];
 		},
 		getAllRules: () => rules.getAll(),
 		async getSlashCommands() {
-			return (await rules.getCommands()).map(c => ({ name: c.name, description: c.description, source: c.source, content: c.content }));
+			const commands = await rules.getCommands();
+			const skills = (await rules.getSkills()).filter(s => s.skill?.menu && !commands.some(c => c.name === s.name));
+			return [...commands, ...skills].map(c => ({ name: c.name, description: c.description, source: c.source, content: c.content, skill: !!c.skill }));
 		},
 		async findCommand(name) {
-			const c = (await rules.getCommands()).find(x => x.name === name);
+			const c = (await rules.getCommands()).find(x => x.name === name) ?? (await rules.getSkills()).find(x => x.name === name);
 			return c ? { name: c.name, content: c.content } : undefined;
 		},
 		searchMentions: (query: string, kind?: ContextItem['kind']) => mentions.search(query, kind),

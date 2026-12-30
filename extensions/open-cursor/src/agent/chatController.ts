@@ -43,7 +43,7 @@ import {
 import { buildHistoryFromChat, mergeUserEntry, truncateTranscript } from './history';
 import { hasThinkingControl } from '../providers/thinking';
 import { compactTranscript, runAgentLoop, type LoopHooks } from './loop';
-import { buildEditorState, buildSystemPrompt, type PromptRule } from './prompts';
+import { buildEditorState, buildSystemPrompt, listForPrompt, type PromptRule } from './prompts';
 import { SnapshotTrimmer } from './snapshot';
 import { ChatStore, DEFAULT_TITLE, fallbackTitle, generateTitle, newId, type StoredChat } from './store';
 import { estimateMessagesTokens } from './tokens';
@@ -252,6 +252,8 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		d.push(vscode.window.registerWebviewViewProvider('openCursor.chat', this, { webviewOptions: { retainContextWhenHidden: true } }));
 		d.push(this.services.pendingEdits.onDidChange(() => this.post({ type: 'pendingEdits', files: this.services.pendingEdits.getFiles() })));
 		d.push(this.services.registry.onDidChangeModels(() => { void this.refreshModels(); }));
+		const rules = this.contextEx.onDidChangeRules?.(() => { void this.postSlashCommands(); });
+		if (rules) { d.push(rules); }
 		d.push(this.services.cli.onDidChange(() => { void this.refreshModels(); void this.postAgents(); }));
 		d.push(vscode.window.onDidChangeActiveTextEditor(() => this.postActiveEditor()));
 		d.push(vscode.workspace.onDidChangeConfiguration(e => {
@@ -352,7 +354,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		const custom = await this.services.context.getSlashCommands();
 		const commands: SlashCommandInfo[] = [
 			...BUILTIN_COMMANDS.map(c => ({ ...c, source: 'built-in' })),
-			...custom.map(c => ({ name: c.name, description: c.description, source: c.source })),
+			...custom.map(c => ({ name: c.name, description: c.description, source: c.source, skill: c.skill })),
 		];
 		this.post({ type: 'slashCommands', commands });
 	}
@@ -1536,7 +1538,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		const files = referencedFiles(req.context);
 		const rules = mode === 'help' ? [] : await this.services.context.getRules(files).catch(() => []);
 		const inline: PromptRule[] = rules.filter(r => !r.agentRequested).map(r => ({ name: r.name, source: r.source, content: r.content }));
-		const agentRules = rules.filter(r => r.agentRequested).map(r => ({ name: r.name, description: r.description ?? '' }));
+		const agentRules = listForPrompt(rules.filter(r => r.agentRequested), model.contextWindow);
 		let toolSet: ToolSet = model.supportsTools ? getToolSet(mode, this.services) : { byName: new Map(), schemas: [] };
 		let system: string;
 		if (mode === 'help') {

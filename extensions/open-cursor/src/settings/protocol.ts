@@ -12,7 +12,7 @@ export const SECTIONS: readonly { id: SettingsSection; label: string }[] = [
 	{ id: 'subscriptions', label: 'Subscriptions' },
 	{ id: 'tab', label: 'Tab' },
 	{ id: 'rules', label: 'Rules' },
-	{ id: 'commands', label: 'Commands' },
+	{ id: 'commands', label: 'Commands and skills' },
 	{ id: 'mcp', label: 'Tools and MCP' },
 	{ id: 'indexing', label: 'Indexing' },
 ];
@@ -157,6 +157,7 @@ export interface CommandRow {
 	name: string;
 	description: string;
 	source: string;
+	skill?: boolean;
 }
 
 export interface SettingsState {

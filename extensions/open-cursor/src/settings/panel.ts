@@ -266,7 +266,7 @@ class SettingsPanel implements vscode.Disposable {
 				models: a.models.map(x => ({ id: `cli:${a.id}/${x.id}`, label: x.label })),
 			}));
 		} catch { /* detection failed, show none */ }
-		const commands: CommandRow[] = await context.getSlashCommands().then(list => list.map(c => ({ name: c.name, description: c.description, source: c.source }))).catch(() => []);
+		const commands: CommandRow[] = await context.getSlashCommands().then(list => list.map(c => ({ name: c.name, description: c.description, source: c.source, skill: c.skill }))).catch(() => []);
 		return {
 			config,
 			models,

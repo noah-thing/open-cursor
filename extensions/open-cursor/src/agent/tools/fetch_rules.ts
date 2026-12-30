@@ -10,10 +10,10 @@ export const fetchRules: ToolDef<Args> = {
 	readOnly: true,
 	schema: {
 		name: 'fetch_rules',
-		description: 'Load the full text of project rules listed as "agent requested" in the system prompt, by name. Call it when a rule description matches the task.',
+		description: 'Load the full text of the rules and skills listed in the system prompt, by name. Call it when a description matches the task or the user names one.',
 		parameters: {
 			type: 'object',
-			properties: { names: { type: 'array', items: { type: 'string' }, description: 'Rule names.' } },
+			properties: { names: { type: 'array', items: { type: 'string' }, description: 'Rule or skill names.' } },
 			required: ['names'],
 		},
 	},
@@ -22,12 +22,12 @@ export const fetchRules: ToolDef<Args> = {
 		const rules = await ctx.getAgentRules();
 		const found = names.map(n => rules.find(r => r.name === n)).filter((r): r is NonNullable<typeof r> => !!r);
 		const missing = names.filter(n => !rules.some(r => r.name === n));
-		const parts = found.map(r => `## Rule: ${r.name}\n${r.content}`);
-		if (missing.length) { parts.push(`Unknown rules: ${missing.join(', ')}. Available: ${rules.map(r => r.name).join(', ') || 'none'}.`); }
-		return { content: parts.join('\n\n') || 'No rules requested.', isError: !found.length && names.length > 0 };
+		const parts = found.map(r => `## ${r.name}\n${r.content}`);
+		if (missing.length) { parts.push(`Not found: ${missing.join(', ')}. Available: ${rules.map(r => r.name).join(', ') || 'none'}.`); }
+		return { content: parts.join('\n\n') || 'No names given.', isError: !found.length && names.length > 0 };
 	},
 	title(args, status) {
 		const n = (args.names ?? []).join(', ');
-		return status === 'done' ? `Loaded rules ${n}` : `Loading rules ${n}`;
+		return status === 'done' ? `Loaded ${n}` : `Loading ${n}`;
 	},
 };

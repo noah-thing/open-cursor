@@ -477,6 +477,8 @@ button.oc-tray-head:hover { color: var(--oc-fg); }
 	border-radius: 10px; background: var(--oc-popup-bg); border: 1px solid var(--oc-popup-border);
 	box-shadow: 0 6px 24px var(--oc-shadow); animation: oc-pop 130ms var(--oc-ease);
 }
+/* the start screen has less room above the box */
+.oc-stage.is-home .oc-popup { max-height: min(216px, 24vh); }
 .oc-popup-head { display: flex; align-items: center; gap: 6px; padding: 3px 8px 5px; font-size: 11px; color: var(--oc-fg-3); text-transform: uppercase; letter-spacing: 0.04em; }
 .oc-popup-head .oc-linkbtn { margin-left: auto; text-transform: none; letter-spacing: 0; }
 .oc-popup-row { display: flex; align-items: center; gap: 8px; min-height: 24px; padding: 3px 8px; border-radius: 6px; font-size: 12.5px; cursor: pointer; }

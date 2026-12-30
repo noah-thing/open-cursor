@@ -227,6 +227,7 @@ export interface SlashCommandInfo {
 	readonly name: string; // without the leading slash
 	readonly description: string;
 	readonly source: string;
+	readonly skill?: boolean;
 }
 
 export type HostMessageExt =

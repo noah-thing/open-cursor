@@ -7,6 +7,20 @@ import type { ChatMode } from '../shared/protocol';
 import { DEBUG_MARKER } from './modes';
 import { buildHelpSystemPrompt, helpCliGuidance } from '../help/prompt';
 
+/**
+ * Rules and skills the agent may fetch, one line each. Someone can have a hundred skills, so the descriptions share
+ * a budget that follows the model's context; what does not fit keeps its name.
+ */
+export function listForPrompt(entries: readonly { name: string; description?: string; skill?: boolean }[], contextWindow: number): { name: string; description: string }[] {
+	const skills = entries.filter(e => e.skill).length;
+	const each = skills ? Math.floor(Math.min(12_000, contextWindow * 0.12) / skills) : 0;
+	return entries.map(e => {
+		const text = (e.description ?? '').replace(/\s+/g, ' ').trim();
+		const max = Math.min(400, each);
+		return { name: e.name, description: !e.skill || text.length <= max ? text : max < 40 ? '' : text.slice(0, max - 1).trimEnd() + '…' };
+	});
+}
+
 export interface PromptRule {
 	readonly name: string;
 	readonly source: string;
@@ -128,8 +142,8 @@ export function buildSystemPrompt(mode: ChatMode, env: PromptEnv): string {
 		parts.push(`# Project rules\nFollow these instructions from the user's project and settings. They take priority over your defaults.\n${body}`);
 	}
 	if (env.agentRules.length) {
-		const list = env.agentRules.map(r => `- ${r.name}: ${r.description}`).join('\n');
-		parts.push(`# Other available rules\nCall fetch_rules with the names of any that apply to the task:\n${list}`);
+		const list = env.agentRules.map(r => r.description ? `- ${r.name}: ${r.description}` : `- ${r.name}`).join('\n');
+		parts.push(`# Other available rules and skills\nCall fetch_rules with the names of any that apply to the task before you start on it:\n${list}`);
 	}
 	return parts.join('\n\n');
 }

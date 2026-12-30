@@ -26,11 +26,15 @@ export interface CommandEntry {
 	readonly description: string;
 	readonly source: string;
 	readonly content: string;
+	/** A skill: a folder with a SKILL.md, which the agent may also load by itself unless the skill says no. */
+	readonly skill?: { readonly auto: boolean; readonly menu: boolean };
 }
 
 const MAX_RULE_CHARS = 24000;
 const RULE_DIRS = ['.open-cursor/rules', '.cursor/rules'];
 const COMMAND_DIRS = ['.open-cursor/commands', '.cursor/commands'];
+// The same folders Claude Code, Codex and Cursor read, so a skill written for one of them works here.
+const SKILL_DIRS = ['.open-cursor/skills', '.agents/skills', '.claude/skills', '.cursor/skills', '.codex/skills'];
 const decoder = new TextDecoder('utf-8');
 
 async function readText(uri: vscode.Uri): Promise<string | undefined> {
@@ -84,10 +88,24 @@ function toRule(name: string, source: string, uri: vscode.Uri | undefined, text:
 	return { name, source, uri: uri?.toString(), content, description: fm.description, globs: fm.globs, alwaysApply: fm.alwaysApply, kind };
 }
 
+function toSkill(folder: string, file: vscode.Uri, text: string): CommandEntry {
+	const { fm, body } = parseFrontmatter(text);
+	const path = file.scheme === 'file' ? file.fsPath : file.toString();
+	const flag = (key: string) => (fm.raw[key] ?? '').trim().toLowerCase();
+	// the menu and the slash command take a plain word
+	const name = /^[\w:.-]+$/.test(fm.raw.name ?? '') ? fm.raw.name : folder.replace(/[^\w:.-]+/g, '-');
+	return {
+		name, description: fm.description ?? firstLine(body), source: path,
+		content: `The files this skill mentions are in ${nodePath.dirname(path)}\n\n${body.trim()}`,
+		skill: { auto: flag('disable-model-invocation') !== 'true', menu: flag('user-invocable') !== 'false' },
+	};
+}
+
 export class RulesStore implements vscode.Disposable {
 	private readonly disposables: vscode.Disposable[] = [];
 	private rules: Promise<RuleEntry[]> | undefined;
 	private commands: Promise<CommandEntry[]> | undefined;
+	private skills: Promise<CommandEntry[]> | undefined;
 	private readonly nested = new Map<string, Promise<RuleEntry | undefined>>();
 	private readonly _onDidChange = new vscode.EventEmitter<void>();
 	readonly onDidChange = this._onDidChange.event;
@@ -96,6 +114,7 @@ export class RulesStore implements vscode.Disposable {
 		const invalidate = () => {
 			this.rules = undefined;
 			this.commands = undefined;
+			this.skills = undefined;
 			this.nested.clear();
 			this._onDidChange.fire();
 		};
@@ -105,14 +124,15 @@ export class RulesStore implements vscode.Disposable {
 			timer = setTimeout(invalidate, 150);
 		};
 		this.disposables.push({ dispose: () => clearTimeout(timer) });
-		const patterns = ['**/.open-cursor/{rules,commands}/**', '**/.cursor/{rules,commands}/**', '**/AGENTS.md', '**/CLAUDE.md', '**/.cursorrules'];
+		const patterns = ['**/.open-cursor/{rules,commands}/**', '**/.cursor/{rules,commands}/**', '**/AGENTS.md', '**/CLAUDE.md', '**/.cursorrules', '**/skills/*/SKILL.md'];
 		for (const p of patterns) {
 			const w = vscode.workspace.createFileSystemWatcher(p);
 			this.disposables.push(w, w.onDidCreate(debounced), w.onDidChange(debounced), w.onDidDelete(debounced));
 		}
-		for (const sub of ['.open-cursor/rules', '.open-cursor/commands', '.cursor/commands']) {
+		const home = [...['.open-cursor/rules', '.open-cursor/commands', '.cursor/commands'].map(d => [d, '*']), ...SKILL_DIRS.map(d => [d, '*/SKILL.md'])];
+		for (const [sub, files] of home) {
 			try {
-				const w = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(nodePath.join(homeDir(), sub)), '*'));
+				const w = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(nodePath.join(homeDir(), sub)), files));
 				this.disposables.push(w, w.onDidCreate(debounced), w.onDidChange(debounced), w.onDidDelete(debounced));
 			} catch {
 				// watcher outside the workspace may be unsupported (virtual FS); the cache then refreshes on config change only
@@ -137,6 +157,29 @@ export class RulesStore implements vscode.Disposable {
 	getCommands(): Promise<CommandEntry[]> {
 		this.commands ??= this.loadCommands().catch(() => []);
 		return this.commands;
+	}
+
+	getSkills(): Promise<CommandEntry[]> {
+		this.skills ??= this.loadSkills().catch(() => []);
+		return this.skills;
+	}
+
+	private async loadSkills(): Promise<CommandEntry[]> {
+		const out = new Map<string, CommandEntry>();
+		for (const root of [...workspaceRoots(), vscode.Uri.file(homeDir())]) {
+			for (const dir of SKILL_DIRS.map(d => vscode.Uri.joinPath(root, d))) {
+				const entries = await Promise.resolve(vscode.workspace.fs.readDirectory(dir)).catch(() => []);
+				const folders = entries.filter(([, type]) => type & vscode.FileType.Directory).map(([name]) => name).sort((a, b) => a.localeCompare(b));
+				const found = await Promise.all(folders.map(async folder => {
+					const file = vscode.Uri.joinPath(dir, folder, 'SKILL.md');
+					const text = await readText(file);
+					return text === undefined ? undefined : toSkill(folder, file, text);
+				}));
+				// the project comes first, in the menu and when both have a skill of the same name
+				for (const s of found) { if (s && !out.has(s.name)) { out.set(s.name, s); } }
+			}
+		}
+		return [...out.values()];
 	}
 
 	private async loadRules(): Promise<RuleEntry[]> {

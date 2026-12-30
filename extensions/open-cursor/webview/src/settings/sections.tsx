@@ -5,6 +5,7 @@
 import { useMemo, useState, type ReactElement } from 'react';
 import { Icon } from '../common/icons';
 import type {
+	CommandRow,
 	ConfigKey, ConfigValues, CustomModel, ModelRow, ProviderKey, ProviderRow, SettingsState,
 } from '../../../src/settings/protocol';
 import { Button, Empty, Group, ListEditor, NumberField, Page, Row, Segmented, Select, StatusDot, TextArea, TextField, Toggle } from './controls';
@@ -393,8 +394,19 @@ export function Rules({ state, set, send }: SectionProps): ReactElement {
 }
 
 export function Commands({ state, send }: SectionProps): ReactElement {
+	const commands = state.commands.filter(c => !c.skill);
+	const skills = state.commands.filter(c => c.skill);
+	const row = (c: CommandRow): ReactElement => (
+		<div key={c.name + c.source} className="st-row is-compact">
+			<div className="st-row-text">
+				<div className="st-row-label"><code className="st-slash">/{c.name}</code></div>
+				<div className="st-row-desc">{c.description ? c.description + ' · ' : ''}<code>{c.source}</code></div>
+			</div>
+			<div className="st-row-control"><Button small onClick={() => send({ type: 'openCommand', source: c.source })}>Open</Button></div>
+		</div>
+	);
 	return (
-		<Page title="Commands" lead="Type / in the chat to run one. Each command is a markdown file whose text becomes the prompt.">
+		<Page title="Commands and skills" lead="Type / in the chat to run one. Each command is a markdown file whose text becomes the prompt.">
 			<Group
 				title="Slash commands"
 				actions={
@@ -404,16 +416,12 @@ export function Commands({ state, send }: SectionProps): ReactElement {
 					</>
 				}
 			>
-				{state.commands.length === 0 ? <Empty>No commands yet. Add a markdown file to <code>.open-cursor/commands</code> or <code>~/.open-cursor/commands</code>.</Empty> : null}
-				{state.commands.map(c => (
-					<div key={c.name + c.source} className="st-row is-compact">
-						<div className="st-row-text">
-							<div className="st-row-label"><code className="st-slash">/{c.name}</code></div>
-							<div className="st-row-desc">{c.description ? c.description + ' · ' : ''}<code>{c.source}</code></div>
-						</div>
-						<div className="st-row-control"><Button small onClick={() => send({ type: 'openCommand', source: c.source })}>Open</Button></div>
-					</div>
-				))}
+				{commands.length === 0 ? <Empty>No commands yet. Add a markdown file to <code>.open-cursor/commands</code> or <code>~/.open-cursor/commands</code>.</Empty> : null}
+				{commands.map(row)}
+			</Group>
+			<Group title="Skills" hint="A skill is a folder with a SKILL.md. The agent loads one when its description fits the task, or when you type / or $ and pick it.">
+				{skills.length === 0 ? <Empty>No skills yet. Put them in <code>.open-cursor/skills</code> in your project or home folder. Skills in <code>.agents</code>, <code>.claude</code>, <code>.cursor</code> and <code>.codex</code> are found too.</Empty> : null}
+				{skills.map(row)}
 			</Group>
 		</Page>
 	);

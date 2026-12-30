@@ -52,8 +52,15 @@ export function parseFrontmatter(text: string): { fm: Frontmatter; body: string 
 	}
 	const lines = m[1].split(/\r?\n/);
 	let listKey: string | undefined;
+	let block: { key: string; lines: string[] } | undefined;
 	const lists: Record<string, string[]> = {};
 	for (const line of lines) {
+		// `description: >` and text wrapped onto indented lines
+		if (block && (/^\s+\S/.test(line) || !line.trim())) {
+			if (line.trim()) { block.lines.push(line.trim()); }
+			fm.raw[block.key] = block.lines.join(' ');
+			continue;
+		}
 		const item = /^\s*-\s+(.*)$/.exec(line);
 		if (item && listKey) {
 			(lists[listKey] ??= []).push(unquote(item[1]));
@@ -66,7 +73,9 @@ export function parseFrontmatter(text: string): { fm: Frontmatter; body: string 
 		const key = kv[1];
 		const val = kv[2].trim();
 		listKey = val === '' ? key : undefined;
-		fm.raw[key] = val;
+		const folded = /^[>|][+-]?$/.test(val);
+		fm.raw[key] = folded ? '' : val;
+		block = val === '' ? undefined : { key, lines: folded ? [] : [val] };
 	}
 	if (fm.raw.description) {
 		fm.description = unquote(fm.raw.description) || undefined;

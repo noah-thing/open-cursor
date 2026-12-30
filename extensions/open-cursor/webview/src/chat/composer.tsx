@@ -137,7 +137,7 @@ export function Composer({ chat, models, settings, mode, modelId, text, contexts
 
 	const slashQuery = useMemo(() => {
 		if (mention) { return undefined; }
-		const m = /^\/([\w:.-]*)$/.exec(text);
+		const m = /^[/$]([\w:.-]*)$/.exec(text);
 		return m && caret === text.length && dismissedAt !== -2 ? m[1] : undefined;
 	}, [text, caret, mention, dismissedAt]);
 
@@ -170,14 +170,15 @@ export function Composer({ chat, models, settings, mode, modelId, text, contexts
 
 	const slashRows = useMemo(() => {
 		if (slashQuery === undefined) { return []; }
-		const all: (SlashCommandInfo & { builtin?: true })[] = [...slash, ...BUILTIN_SLASH.filter(b => !slash.some(s => s.name === b.name))];
+		// `$` lists skills alone, as in Codex
+		const all: (SlashCommandInfo & { builtin?: true })[] = text.startsWith('$') ? slash.filter(s => s.skill) : [...slash, ...BUILTIN_SLASH.filter(b => !slash.some(s => s.name === b.name))];
 		return all
 			.map(c => ({ c, s: slashQuery ? fuzzyScore(slashQuery, c.name) : 0 }))
 			.filter(x => x.s >= 0)
 			.sort((a, b) => b.s - a.s)
 			.map(x => x.c)
-			.slice(0, 12);
-	}, [slash, slashQuery]);
+			.slice(0, 60);
+	}, [slash, slashQuery, text]);
 
 	const popupOpen = (mention && mentionRows.length > 0) || slashRows.length > 0;
 	const rowCount = mention ? mentionRows.length : slashRows.length;
@@ -392,7 +393,7 @@ export function Composer({ chat, models, settings, mode, modelId, text, contexts
 						) : (
 							slashRows.map((c, i) => (
 								<div key={c.name} role="option" aria-selected={i === index} data-hot={i === index} className={'oc-popup-row' + (i === index ? ' is-hot' : '')} onMouseEnter={() => setIndex(i)} onMouseDown={e => { e.preventDefault(); pickSlash(c); }}>
-									<Icon name="slash" size={14} className="oc-popup-icon" />
+									<Icon name={c.skill ? 'book' : 'slash'} size={14} className="oc-popup-icon" />
 									<span className="oc-popup-label">{c.name}</span>
 									<span className="oc-popup-detail">{c.description}</span>
 								</div>
