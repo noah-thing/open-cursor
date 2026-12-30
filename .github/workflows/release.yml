@@ -294,7 +294,8 @@ jobs:
           command -v xvfb-run >/dev/null || sudo apt-get install -y xvfb >/dev/null
           npm install --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/pw" playwright-core@1.66.1
           PLAYWRIGHT_DIR="$RUNNER_TEMP/pw" xvfb-run -a -s "-screen 0 1440x900x24" node scripts/open-cursor/smoke-launch.mjs /usr/share/open-cursor/open-cursor /usr/share/open-cursor/resources/app launch.png
-          ! ls /etc/apt/sources.list.d | grep -i vscode
+          # Microsoft's own package adds its apt source here; ours must not
+          if grep -rlEi 'packages\.microsoft\.com/repos/(vs)?code' /etc/apt/sources.list.d; then exit 1; fi
           sudo apt-get remove -y open-cursor
       - name: Install with install.sh (tar.gz fallback)
         run: |
