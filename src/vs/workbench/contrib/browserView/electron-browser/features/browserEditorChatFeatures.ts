@@ -5,6 +5,7 @@
 
 import { localize, localize2 } from '../../../../../nls.js';
 import { $ } from '../../../../../base/browser/dom.js';
+import { encodeBase64, VSBuffer } from '../../../../../base/common/buffer.js';
 import { Event } from '../../../../../base/common/event.js';
 import { getErrorMessage } from '../../../../../base/common/errors.js';
 import { IContextKey, IContextKeyService, ContextKeyExpr, RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -16,6 +17,7 @@ import { IEditorService } from '../../../../services/editor/common/editorService
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { DisposableMap, DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
@@ -26,7 +28,6 @@ import { URI } from '../../../../../base/common/uri.js';
 import { IChatWidget, IChatWidgetService } from '../../../chat/browser/chat.js';
 import { IChatService } from '../../../chat/common/chatService/chatService.js';
 import { IChatRequestVariableEntry } from '../../../chat/common/attachments/chatVariableEntries.js';
-import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { BrowserElementSelectionMode, IBrowserElementSelectionOptions, IElementData, IElementAncestor, BrowserViewCommandId } from '../../../../../platform/browserView/common/browserView.js';
 import { IBrowserViewModel, BrowserViewSharingState } from '../../../browserView/common/browserView.js';
 import { BrowserEditorInput } from '../../common/browserEditorInput.js';
@@ -52,6 +53,9 @@ import { IChatPetService } from '../../../chat/browser/chatPetService.js';
 import { StopWatch } from '../../../../../base/common/stopwatch.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { createScreenshotToolImage, getScreenshotToolImageData, IScreenshotToolCapture, IScreenshotToolService, ScreenshotToolEntryPoint, ScreenshotToolMode, ScreenshotToolOutcome, ScreenshotToolResult } from '../../../screenshotTool/browser/screenshotTool.js';
+
+// Open Cursor: its chat is always there, while the built-in one counts as disabled
+const ChatContextKeys = { enabled: ContextKeyExpr.true() };
 
 // Register tools
 import '../tools/browserTools.contribution.js';
@@ -197,6 +201,7 @@ export class BrowserEditorChatIntegration extends BrowserEditorContribution {
 		@IAccessibleViewService private readonly accessibleViewService: IAccessibleViewService,
 		@IChatPetService private readonly chatPetService: IChatPetService,
 		@IScreenshotToolService private readonly screenshotToolService: IScreenshotToolService,
+		@ICommandService private readonly commandService: ICommandService,
 	) {
 		super(editor);
 		this._elementSelectionModeContext = CONTEXT_BROWSER_ELEMENT_SELECTION_MODE.bindTo(contextKeyService);
@@ -345,7 +350,8 @@ export class BrowserEditorChatIntegration extends BrowserEditorContribution {
 	private _updateSharingState(isInitialState: boolean): void {
 		const model = this.editor.model;
 		const isShared = model?.sharingState === BrowserViewSharingState.Shared;
-		const isUnavailable = !model || model.sharingState === BrowserViewSharingState.Unavailable;
+		// Open Cursor: a shared tab only reaches the Copilot agent, so the button stays hidden
+		const isUnavailable = true;
 		const isBlockedByNetworkPolicy = model?.sharingState === BrowserViewSharingState.BlockedByNetworkPolicy;
 
 		this.editor.browserContainer.classList.toggle('animate', !isInitialState);
@@ -440,11 +446,30 @@ export class BrowserEditorChatIntegration extends BrowserEditorContribution {
 	 * Callers are responsible for running {@link _confirmContentAttachmentRisk} first.
 	 */
 	private async _attachToChat(entries: readonly IChatRequestVariableEntry[]): Promise<boolean> {
+		if (await this._attachToOpenCursor(entries)) {
+			return true;
+		}
 		const widget = await this._revealChatWidgetForAttachment();
 		if (!widget?.attachmentModel) {
 			return false;
 		}
 		widget.attachmentModel.addContext(...entries);
+		return true;
+	}
+
+	/** Open Cursor: the chat is the open-cursor extension's, so what the browser attaches goes there. */
+	private async _attachToOpenCursor(entries: readonly IChatRequestVariableEntry[], comment?: string): Promise<boolean> {
+		const command = 'openCursor.chat.addFromBrowser';
+		if (!CommandsRegistry.getCommand(command)) {
+			return false;
+		}
+		const dataUrl = (data: unknown, mimeType = 'image/jpeg') => data instanceof Uint8Array ? `data:${mimeType};base64,${encodeBase64(VSBuffer.wrap(data))}` : undefined;
+		await this.commandService.executeCommand(command, entries.map(entry => ({
+			label: entry.name,
+			detail: this.editor.model?.url,
+			text: entry.kind === 'image' ? undefined : [comment && `The user's comment on this element: ${comment}`, entry.value].filter(Boolean).join('\n\n'),
+			image: entry.kind === 'image' ? dataUrl(entry.value, entry.mimeType) : entry.kind === 'element' ? dataUrl(entry.imageData, entry.imageMimeType) : undefined,
+		})));
 		return true;
 	}
 
@@ -502,6 +527,9 @@ export class BrowserEditorChatIntegration extends BrowserEditorContribution {
 
 		if (!await this._confirmContentAttachmentRisk(elementData.url ?? model.url)) {
 			return false;
+		}
+		if (await this._attachToOpenCursor(toAttach, elementData.comment)) {
+			return true;
 		}
 		const widget = await this._revealChatWidgetForAttachment(elementData.comment !== undefined);
 		if (!widget?.attachmentModel || this._disposedCommentModels.has(model)) {
