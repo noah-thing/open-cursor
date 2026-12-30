@@ -76,7 +76,9 @@ const ORDER = ['claude-code', 'codex', 'grok', 'gemini-cli', 'opencode'];
 type Tab = 'subs' | 'local' | 'keys';
 
 let lastConnectRequest = 0;
-const TABS: { id: Tab; label: string }[] = [{ id: 'subs', label: 'Subscriptions' }, { id: 'local', label: 'Local' }, { id: 'keys', label: 'API keys' }];
+/** `size` shares out the width: equal tabs leave no room around the longest word in a narrow side bar. */
+const TABS: { id: Tab; label: string; size: number }[] = [{ id: 'subs', label: 'Subscriptions', size: 1.4 }, { id: 'local', label: 'Local', size: 0.8 }, { id: 'keys', label: 'API keys', size: 1 }];
+const TABS_SIZE = TABS.reduce((n, t) => n + t.size, 0);
 
 function Logo({ id, fallback }: { readonly id: string; readonly fallback: IconName }): ReactElement {
 	return <span className="oc-conn-logo" aria-hidden="true">{hasBrandMark(id) ? <BrandMark id={id} size={15} /> : <Icon name={fallback} size={14} />}</span>;
@@ -142,10 +144,10 @@ export function ConnectBlock({ agents, local, trusted, providers, results, model
 				</div>
 				{needed ? null : <button type="button" className="oc-iconbtn" title="Hide" aria-label="Hide" onClick={onHide}><Icon name="x" size={13} /></button>}
 			</header>
-			<div className="oc-seg" role="tablist" style={{ ['--tabs' as string]: TABS.length }}>
-				<span className="oc-seg-pill" style={{ transform: `translateX(calc(${tabIndex} * (100% + 2px)))` }} aria-hidden="true" />
+			<div className="oc-seg" role="tablist" style={{ ['--room' as string]: `calc((100% - ${4 + (TABS.length - 1) * 2}px) / ${TABS_SIZE})` }}>
+				<span className="oc-seg-pill" style={{ left: `calc(${2 + tabIndex * 2}px + var(--room) * ${TABS.slice(0, tabIndex).reduce((n, t) => n + t.size, 0)})`, width: `calc(var(--room) * ${TABS[tabIndex].size})` }} aria-hidden="true" />
 				{TABS.map(t => (
-					<button key={t.id} type="button" role="tab" data-tab={t.id} aria-selected={tab === t.id} className={'oc-seg-tab' + (tab === t.id ? ' is-on' : '')} onClick={() => setTab(t.id)}>
+					<button key={t.id} type="button" role="tab" data-tab={t.id} style={{ flexGrow: t.size }} aria-selected={tab === t.id} className={'oc-seg-tab' + (tab === t.id ? ' is-on' : '')} onClick={() => setTab(t.id)}>
 						{t.label}
 					</button>
 				))}
