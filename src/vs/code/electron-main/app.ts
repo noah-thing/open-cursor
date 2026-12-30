@@ -47,6 +47,8 @@ import { isLaunchedFromCli } from '../../platform/environment/node/argvHelper.js
 import { getResolvedShellEnv } from '../../platform/shell/node/shellEnv.js';
 import { IExtensionHostStarter, ipcExtensionHostStarterChannelName } from '../../platform/extensions/common/extensionHostStarter.js';
 import { ExtensionHostStarter } from '../../platform/extensions/electron-main/extensionHostStarter.js';
+import { ipcExtensionLockChannelName } from '../../platform/extensions/common/extensionLock.js';
+import { ExtensionLockMainService, IExtensionLockMainService } from '../../platform/extensions/electron-main/extensionLockMainService.js';
 import { IExternalTerminalMainService } from '../../platform/externalTerminal/electron-main/externalTerminal.js';
 import { LinuxExternalTerminalService, MacExternalTerminalService, WindowsExternalTerminalService } from '../../platform/externalTerminal/node/externalTerminalService.js';
 import { ISandboxHelperMainService } from '../../platform/sandbox/electron-main/sandboxHelperService.js';
@@ -93,6 +95,8 @@ import { DarwinUpdateService } from '../../platform/update/electron-main/updateS
 import { LinuxUpdateService } from '../../platform/update/electron-main/updateService.linux.js';
 import { SnapUpdateService } from '../../platform/update/electron-main/updateService.snap.js';
 import { Win32UpdateService } from '../../platform/update/electron-main/updateService.win32.js';
+import { UnattendedRestartScheduler } from '../../platform/update/electron-main/unattendedRestartScheduler.js';
+import { IUnattendedRestartReadinessProvider, UnattendedRestartChannelName } from '../../platform/lifecycle/common/unattendedRestart.js';
 import { isInnoSetupInstall } from '../../platform/update/electron-main/win32UpdateType.js';
 import { IOpenURLOptions, IURLService } from '../../platform/url/common/url.js';
 import { URLHandlerChannelClient, URLHandlerRouter } from '../../platform/url/common/urlIpc.js';
@@ -100,8 +104,9 @@ import { NativeURLService } from '../../platform/url/common/urlService.js';
 import { ElectronURLListener } from '../../platform/url/electron-main/electronUrlListener.js';
 import { IWebviewManagerService } from '../../platform/webview/common/webviewManagerService.js';
 import { WebviewMainService } from '../../platform/webview/electron-main/webviewMainService.js';
-import { AgentsWindowOpenSource, isFolderToOpen, isWorkspaceToOpen, IWindowOpenable, parseExternalAgentsWindowNewSessionLinkUri } from '../../platform/window/common/window.js';
-import { getAllWindowsExcludingOffscreen, IWindowsMainService, OpenContext } from '../../platform/windows/electron-main/windows.js';
+import { AgentsWindowOpenSource, ChatSessionToOpen, extractChatSessionToOpen, isFolderToOpen, isWorkspaceToOpen, IWindowOpenable, parseExternalAgentsWindowNewSessionLinkUri } from '../../platform/window/common/window.js';
+import { FolderLocationsMainService, IFolderLocationsMainService } from '../../platform/windows/electron-main/folderLocationsMainService.js';
+import { getAllWindowsExcludingOffscreen, isHiddenWindowMode, IWindowsMainService, OpenContext } from '../../platform/windows/electron-main/windows.js';
 import { OpenCursorTray } from './openCursorTray.js';
 import { ICodeWindow } from '../../platform/window/electron-main/window.js';
 import { WindowsMainService } from '../../platform/windows/electron-main/windowsMainService.js';
@@ -123,7 +128,6 @@ import { ExtensionsScannerService } from '../../platform/extensionManagement/nod
 import { UserDataProfilesHandler } from '../../platform/userDataProfile/electron-main/userDataProfilesHandler.js';
 import { ProfileStorageChangesListenerChannel } from '../../platform/userDataProfile/electron-main/userDataProfileStorageIpc.js';
 import { Promises, RunOnceScheduler, runWhenGlobalIdle } from '../../base/common/async.js';
-import { CancellationToken } from '../../base/common/cancellation.js';
 import { resolveMachineId, resolveSqmId, resolveDevDeviceId, validateDevDeviceId } from '../../platform/telemetry/electron-main/telemetryUtils.js';
 import { ExtensionsProfileScannerService } from '../../platform/extensionManagement/node/extensionsProfileScannerService.js';
 import { LoggerChannel } from '../../platform/log/electron-main/logIpc.js';
@@ -146,9 +150,6 @@ import { normalizeNFC } from '../../base/common/normalization.js';
 import { ICSSDevelopmentService, CSSDevelopmentService } from '../../platform/cssDev/node/cssDevService.js';
 import { INativeMcpDiscoveryHelperService, NativeMcpDiscoveryHelperChannelName } from '../../platform/mcp/common/nativeMcpDiscoveryHelper.js';
 import { NativeMcpDiscoveryHelperService } from '../../platform/mcp/node/nativeMcpDiscoveryHelperService.js';
-import { IMcpGatewayService, McpGatewayChannelName } from '../../platform/mcp/common/mcpGateway.js';
-import { McpGatewayService } from '../../platform/mcp/node/mcpGatewayService.js';
-import { McpGatewayChannel } from '../../platform/mcp/node/mcpGatewayChannel.js';
 import { IWebContentExtractorService } from '../../platform/webContentExtractor/common/webContentExtractor.js';
 import { NativeWebContentExtractorService } from '../../platform/webContentExtractor/electron-main/webContentExtractorService.js';
 import { AgentNetworkFilterService, IAgentNetworkFilterService } from '../../platform/networkFilter/common/networkFilterService.js';
@@ -258,6 +259,8 @@ export class CodeApplication extends Disposable {
 			isMainFrame && requestingUrl === 'about:blank' && !!(webContents && this.auxiliaryWindowsMainService?.getWindowByWebContents(webContents));
 		const isRequestFromWindow = (webContents: Electron.WebContents | null, requestingUrl: string | undefined, isMainFrame: boolean) =>
 			isUrlFromWindow(requestingUrl) || isUrlFromAuxiliaryWindow(webContents, requestingUrl, isMainFrame);
+		const isWindowManagedFullscreen = (webContents: Electron.WebContents | null, permission: string) =>
+			permission === 'fullscreen' && !!webContents && !!this.windowsMainService?.getWindowByWebContents(webContents);
 
 		const alwaysAllowedPermissions = new Set(['pointerLock', 'notifications']);
 
@@ -281,7 +284,7 @@ export class CodeApplication extends Disposable {
 
 		session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
 			if (isUrlFromWebview(details.requestingUrl)) {
-				return callback(allowedPermissionsInWebview.has(permission));
+				return callback(allowedPermissionsInWebview.has(permission) || isWindowManagedFullscreen(webContents, permission));
 			}
 			if (isRequestFromWindow(webContents, details.requestingUrl, details.isMainFrame)) {
 				return callback(allowedPermissionsInCore.has(permission));
@@ -291,7 +294,7 @@ export class CodeApplication extends Disposable {
 
 		session.defaultSession.setPermissionCheckHandler((webContents, permission, _origin, details) => {
 			if (isUrlFromWebview(details.requestingUrl)) {
-				return allowedPermissionsInWebview.has(permission);
+				return allowedPermissionsInWebview.has(permission) || isWindowManagedFullscreen(webContents, permission);
 			}
 			if (isRequestFromWindow(webContents, details.requestingUrl, details.isMainFrame)) {
 				return allowedPermissionsInCore.has(permission);
@@ -561,8 +564,10 @@ export class CodeApplication extends Disposable {
 		app.on('activate', async (event, hasVisibleWindows) => {
 			this.logService.trace('app#activate');
 
-			// Mac only event: open new window when we get activated
-			if (!hasVisibleWindows) {
+			// Mac only event: open new window when we get activated.
+			// Hidden windows never count as visible, and a new window
+			// would inherit the extension test arguments.
+			if (!hasVisibleWindows && !isHiddenWindowMode(this.environmentMainService)) {
 				await this.windowsMainService?.openEmptyWindow({ context: OpenContext.DOCK });
 			}
 		});
@@ -595,7 +600,7 @@ export class CodeApplication extends Disposable {
 			// For all other URLs, delegate to the OS.
 			contents.setWindowOpenHandler(details => {
 
-				// about:blank windows can open as window witho our default options
+				// about:blank windows can open with our default options
 				if (details.url === 'about:blank') {
 					this.logService.trace('[aux window] webContents#setWindowOpenHandler: Allowing auxiliary window to open on about:blank');
 
@@ -804,6 +809,13 @@ export class CodeApplication extends Disposable {
 		// Post Open Windows Tasks
 		this.afterWindowOpen(appInstantiationService);
 
+		// Restart to apply updates while the screen is locked
+		this._register(appInstantiationService.createInstance(UnattendedRestartScheduler, {
+			getWindowReadiness: window => ProxyChannel.toService<IUnattendedRestartReadinessProvider>(
+				mainProcessElectronServer.getChannel(UnattendedRestartChannelName, client => client.ctx === `window:${window.id}`)
+			).canRestartUnattended()
+		}));
+
 		const isGeneratingNodeCompileCache = process.env['VSCODE_GENERATE_NODE_COMPILE_CACHE'] === '1';
 		const shouldStartCriticalNodeProcesses = isGeneratingNodeCompileCache || process.env['VSCODE_MEASURE_NODE_COMPILE_CACHE'] === '1';
 		if (shouldStartCriticalNodeProcesses) {
@@ -848,7 +860,7 @@ export class CodeApplication extends Disposable {
 		const dialogMainService = accessor.get(IDialogMainService);
 		const protocolMainService = accessor.get(IProtocolMainService);
 
-		// Install URL handlers that deal with protocl URLs either
+		// Install URL handlers that deal with protocol URLs either
 		// from this process by opening windows and/or by forwarding
 		// the URLs into a window process to be handled there.
 
@@ -920,6 +932,7 @@ export class CodeApplication extends Disposable {
 		});
 
 		const openables: IWindowOpenable[] = [];
+		const openableChatSessions: (ChatSessionToOpen | undefined)[] = [];
 		const urls: IProtocolUrl[] = [];
 
 		for (const protocolUrl of protocolUrls) {
@@ -927,7 +940,10 @@ export class CodeApplication extends Disposable {
 				continue; // invalid
 			}
 
-			const windowOpenable = this.getWindowOpenableFromProtocolUrl(protocolUrl.uri);
+			// A chat session parameter targets the window that opens, not the openable itself
+			const { uri: openableUri, chatSessionToOpen } = extractChatSessionToOpen(protocolUrl.uri);
+
+			const windowOpenable = this.getWindowOpenableFromProtocolUrl(openableUri);
 			if (windowOpenable) {
 				if (await this.shouldBlockOpenable(windowOpenable, windowsMainService, dialogMainService)) {
 					this.logService.trace('app#resolveInitialProtocolUrls() protocol url was blocked:', protocolUrl.uri.toString(true));
@@ -937,6 +953,7 @@ export class CodeApplication extends Disposable {
 					this.logService.trace('app#resolveInitialProtocolUrls() protocol url will be handled as window to open:', protocolUrl.uri.toString(true), windowOpenable);
 
 					openables.push(windowOpenable); // handled as window to open
+					openableChatSessions.push(chatSessionToOpen);
 				}
 			} else {
 				this.logService.trace('app#resolveInitialProtocolUrls() protocol url will be passed to active window for handling:', protocolUrl.uri.toString(true));
@@ -945,7 +962,11 @@ export class CodeApplication extends Disposable {
 			}
 		}
 
-		return { urls, openables };
+		return {
+			urls,
+			openables,
+			chatSessionToOpen: openables.length === 1 ? openableChatSessions[0] : undefined
+		};
 	}
 
 	private async shouldBlockOpenable(openable: IWindowOpenable, windowsMainService: IWindowsMainService, dialogMainService: IDialogMainService): Promise<boolean> {
@@ -1132,13 +1153,12 @@ export class CodeApplication extends Disposable {
 			this.environmentMainService.continueOn = continueOn ?? undefined;
 		}
 
-		// Extract session parameter to open a specific chat session in the target window
-		const session = params.get('session');
-		if (session !== null) {
-			this.logService.trace(`app#handleProtocolUrl() found 'session' as parameter:`, uri.toString(true));
+		// Extract chat session parameters to open a specific chat session in the target window
+		const { uri: uriWithoutChatSession, chatSessionToOpen } = extractChatSessionToOpen(uri);
+		if (uriWithoutChatSession !== uri) {
+			this.logService.trace(`app#handleProtocolUrl() found chat session parameter:`, uri.toString(true));
 
-			params.delete('session');
-			uri = uri.with({ query: params.toString() });
+			uri = uriWithoutChatSession;
 		}
 
 		// Check if the protocol URL is a window openable to open...
@@ -1156,16 +1176,12 @@ export class CodeApplication extends Disposable {
 					cli: { ...this.environmentMainService.args },
 					urisToOpen: [windowOpenableFromProtocolUrl],
 					forceNewWindow: shouldOpenInNewWindow,
-					gotoLineMode: true
+					gotoLineMode: true,
+					chatSessionToOpen
 					// remoteAuthority: will be determined based on windowOpenableFromProtocolUrl
 				})).at(0);
 
 				window?.focus(); // this should help ensuring that the right window gets focus when multiple are opened
-
-				// Open chat session in the target window if requested
-				if (window && session) {
-					window.sendWhenReady('vscode:openChatSession', CancellationToken.None, session);
-				}
 
 				return true;
 			}
@@ -1242,6 +1258,7 @@ export class CodeApplication extends Disposable {
 
 		// Windows
 		services.set(IWindowsMainService, new SyncDescriptor(WindowsMainService, [machineId, sqmId, devDeviceId, this.userEnv], false));
+		services.set(IFolderLocationsMainService, new SyncDescriptor(FolderLocationsMainService, undefined, true));
 		services.set(IAuxiliaryWindowsMainService, new SyncDescriptor(AuxiliaryWindowsMainService, undefined, false));
 
 		// Dialogs
@@ -1288,6 +1305,9 @@ export class CodeApplication extends Disposable {
 
 		// Extension Host Starter
 		services.set(IExtensionHostStarter, new SyncDescriptor(ExtensionHostStarter));
+
+		// Extension Locks
+		services.set(IExtensionLockMainService, new SyncDescriptor(ExtensionLockMainService));
 
 		// Storage
 		services.set(IStorageMainService, new SyncDescriptor(StorageMainService));
@@ -1360,7 +1380,6 @@ export class CodeApplication extends Disposable {
 			process.env,
 			() => this.resolveShellEnvironment(this.environmentMainService.args, process.env, false),
 		]));
-		services.set(IMcpGatewayService, new SyncDescriptor(McpGatewayService));
 
 		// Dev Only: CSS service (for ESM)
 		services.set(ICSSDevelopmentService, new SyncDescriptor(CSSDevelopmentService, undefined, true));
@@ -1512,8 +1531,6 @@ export class CodeApplication extends Disposable {
 		// MCP
 		const mcpDiscoveryChannel = ProxyChannel.fromService(accessor.get(INativeMcpDiscoveryHelperService), disposables);
 		mainProcessElectronServer.registerChannel(NativeMcpDiscoveryHelperChannelName, mcpDiscoveryChannel);
-		const mcpGatewayChannel = this._register(new McpGatewayChannel(mainProcessElectronServer, accessor.get(IMcpGatewayService), accessor.get(ILoggerMainService)));
-		mainProcessElectronServer.registerChannel(McpGatewayChannelName, mcpGatewayChannel);
 
 		// Logger
 		const loggerChannel = this._register(new LoggerChannel(accessor.get(ILoggerMainService)));
@@ -1527,6 +1544,10 @@ export class CodeApplication extends Disposable {
 		// Extension Host Starter
 		const extensionHostStarterChannel = ProxyChannel.fromService(accessor.get(IExtensionHostStarter), disposables);
 		mainProcessElectronServer.registerChannel(ipcExtensionHostStarterChannelName, extensionHostStarterChannel);
+
+		// Extension Locks
+		const extensionLockChannel = ProxyChannel.fromService(accessor.get(IExtensionLockMainService), disposables);
+		mainProcessElectronServer.registerChannel(ipcExtensionLockChannelName, extensionLockChannel);
 
 		// Utility Process Worker
 		const utilityProcessWorkerChannel = ProxyChannel.fromService(accessor.get(IUtilityProcessWorkerMainService), disposables);
@@ -1572,7 +1593,8 @@ export class CodeApplication extends Disposable {
 					cli: args,
 					urisToOpen: initialProtocolUrls.openables,
 					gotoLineMode: true,
-					initialStartup: true
+					initialStartup: true,
+					chatSessionToOpen: initialProtocolUrls.chatSessionToOpen
 					// remoteAuthority: will be determined based on openables
 				});
 			}
