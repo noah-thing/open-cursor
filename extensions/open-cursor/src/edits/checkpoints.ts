@@ -6,9 +6,12 @@
 
 import * as vscode from 'vscode';
 import { createHash, randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
 import type { ICheckpoints } from '../services';
-import { planRestore, type CheckpointRecord } from './checkpointLogic';
-import { deleteOnDisk, writeDocument } from './fileOps';
+import { planRestore, rawHashOf, type CheckpointRecord } from './checkpointLogic';
+import { stripBom } from './encoding';
+import { deleteOnDisk, openText, restoreDocument } from './fileOps';
+import { bytesBehind, says } from './snapshot';
 
 export interface CheckpointOptions {
 	/** Called before files are rewritten so their pending review state can be dropped. */
@@ -20,6 +23,7 @@ interface Rec {
 	messageId: string;
 	seq: number;
 	files: Record<string, string | null>;
+	raw?: Record<string, string>;
 }
 
 export function createCheckpoints(ctx: vscode.ExtensionContext, options: CheckpointOptions = {}): ICheckpoints {
@@ -51,13 +55,23 @@ export function createCheckpoints(ctx: vscode.ExtensionContext, options: Checkpo
 		});
 	}
 
-	function saveBlob(hash: string, content: string): void {
-		if (writtenBlobs.has(hash)) { return; }
+	function saveBlob(content: Uint8Array): string {
+		const hash = createHash('sha1').update(content).digest('hex');
+		if (writtenBlobs.has(hash)) { return hash; }
 		queue(async () => {
 			await vscode.workspace.fs.createDirectory(blobsDir);
-			await vscode.workspace.fs.writeFile(vscode.Uri.joinPath(blobsDir, hash), Buffer.from(content, 'utf8'));
+			await vscode.workspace.fs.writeFile(vscode.Uri.joinPath(blobsDir, hash), content);
 			writtenBlobs.add(hash);
 		});
+		return hash;
+	}
+
+	const readBlob = (hash: string) => vscode.workspace.fs.readFile(vscode.Uri.joinPath(blobsDir, hash));
+
+	/** Read at once: the caller changes the file as soon as `capture` returns. */
+	function onDisk(uri: vscode.Uri): Uint8Array | undefined {
+		if (uri.scheme !== 'file') { return undefined; }
+		try { return fs.readFileSync(uri.fsPath); } catch { return undefined; }
 	}
 
 	async function load(chatId: string): Promise<Rec[]> {
@@ -94,9 +108,13 @@ export function createCheckpoints(ctx: vscode.ExtensionContext, options: Checkpo
 		if (contentBefore === undefined) {
 			hit.rec.files[key] = null;
 		} else {
-			const hash = createHash('sha1').update(contentBefore, 'utf8').digest('hex');
-			hit.rec.files[key] = hash;
-			saveBlob(hash, contentBefore);
+			const bytes = bytesBehind(contentBefore, onDisk(uri), openText(uri));
+			if (says(bytes, contentBefore)) {
+				hit.rec.files[key] = saveBlob(bytes);
+			} else {
+				hit.rec.files[key] = saveBlob(Buffer.from(contentBefore, 'utf8'));
+				(hit.rec.raw ??= {})[key] = saveBlob(bytes);
+			}
 		}
 		saveRec(hit.chatId, hit.rec);
 	}
@@ -119,8 +137,9 @@ export function createCheckpoints(ctx: vscode.ExtensionContext, options: Checkpo
 				if (hash === null) {
 					await deleteOnDisk(uri);
 				} else {
-					const raw = await vscode.workspace.fs.readFile(vscode.Uri.joinPath(blobsDir, hash));
-					await writeDocument(uri, Buffer.from(raw).toString('utf8'));
+					const content = await readBlob(hash);
+					const raw = rawHashOf(recs as CheckpointRecord[], checkpointId, key);
+					await restoreDocument(uri, stripBom(Buffer.from(content).toString('utf8')), raw ? await readBlob(raw) : content);
 				}
 				count++;
 			} catch (e) {

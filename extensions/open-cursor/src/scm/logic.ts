@@ -41,6 +41,18 @@ export function cleanCommitMessage(raw: string): string {
 	return t.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+/** `Status.UNTRACKED` in the API of the built-in git extension. */
+const UNTRACKED = 7;
+
+/**
+ * New files a commit would pick up. Git shows them among the working tree changes, unless `git.untrackedChanges` is
+ * `separate`. With something staged, only that is committed.
+ */
+export function untrackedFiles<T>(state: { readonly indexChanges: readonly unknown[]; readonly workingTreeChanges: readonly { readonly uri: T; readonly status: number }[]; readonly untrackedChanges?: readonly { readonly uri: T }[] }): T[] {
+	if (state.indexChanges.length) { return []; }
+	return [...state.workingTreeChanges.filter(c => c.status === UNTRACKED), ...state.untrackedChanges ?? []].map(c => c.uri);
+}
+
 /** Drops the sections of a unified diff that touch secret files (matched on the new path). */
 export function dropSecretSections(diff: string, isSecret: (relPath: string) => boolean): string {
 	const parts = diff.split(/^(?=diff --git )/m);

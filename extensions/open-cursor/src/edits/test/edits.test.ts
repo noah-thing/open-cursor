@@ -1,9 +1,10 @@
 /* Plain node test: bundle + run with `npm run test:edits` or
    npx esbuild src/edits/test/edits.test.ts --bundle --platform=node | node */
 import assert from 'node:assert/strict';
-import { computeHunks, foldAccept, applyReject, minimalEdit, minimalRawEdit, norm, withEol } from '../hunks';
-import { unsafeEncoding } from '../encoding';
-import { planRestore, type CheckpointRecord } from '../checkpointLogic';
+import { computeHunks, foldAccept, foldEdit, applyReject, minimalEdit, minimalRawEdit, norm, withEol } from '../hunks';
+import { stripBom, unsafeEncoding, unsafeToReview } from '../encoding';
+import { planRestore, rawHashOf, type CheckpointRecord } from '../checkpointLogic';
+import { bytesBehind, bytesFor, says, snapshotOf } from '../snapshot';
 
 let n = 0;
 const t = (name: string, fn: () => void) => { fn(); n++; console.log('ok', name); };
@@ -151,6 +152,105 @@ t('encoding: utf8, bom, latin1, utf16', () => {
 	assert.ok(unsafeEncoding(new Uint8Array([0xff, 0xfe, 0x61, 0x00])));
 	assert.ok(unsafeEncoding(new Uint8Array([0xfe, 0xff, 0x00, 0x61])));
 	assert.equal(unsafeEncoding(enc('a\ufffdb')), null);
+});
+
+const undoAll = (original: string, current: string) => {
+	for (let h = computeHunks(original, current)[0]; h; h = computeHunks(original, current)[0]) { current = applyReject(current, h); }
+	return current;
+};
+
+t('keep one edit: the other pending changes stay and their Undo works', () => {
+	const original = 'a\nb\nc\nd\ne\nf\n';
+	const agent = 'a\nB\nB2\nc\nd\ne\nF\n'; // changed b, added B2, changed f
+	const both = 'a\nB\nB2\nc\nD1\nD2\ne\nF\n'; // the inline edit replaced d
+	const kept = foldEdit(original, agent, both);
+	assert.equal(kept, 'a\nb\nc\nD1\nD2\ne\nf\n');
+	assert.deepEqual(computeHunks(kept, both).map(h => h.id), computeHunks(original, agent).map(h => h.id));
+	assert.equal(undoAll(kept, both), kept);
+	// next to a pending change, on both sides of it
+	assert.equal(foldEdit(original, agent, 'A\nB\nB2\nC\nd\ne\nF\n'), 'A\nb\nC\nd\ne\nf\n');
+	// nothing else pending: everything is kept
+	assert.equal(foldEdit(original, original, both), both);
+});
+
+t('keep one edit: on top of another pending change it stays pending with it', () => {
+	const original = 'a\nb\nc\n';
+	const agent = 'a\nB1\nB2\nB3\nc\n';
+	const both = 'a\nB1\nX\nB3\nc\nnew\n';
+	assert.equal(foldEdit(original, agent, both), 'a\nb\nc\nnew\n');
+	assert.equal(undoAll(foldEdit(original, agent, both), both), 'a\nb\nc\nnew\n');
+});
+
+t('keep one edit: random edits keep each side whole', () => {
+	let seed = 7;
+	const rnd = (k: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % k; };
+	for (let round = 0; round < 3000; round++) {
+		const lines = Array.from({ length: 12 }, () => 'abcde'[rnd(5)] + (rnd(3) ? rnd(30) : ''));
+		// every line belongs to nobody, the agent or the inline edit, never to two of them
+		const agentOut: string[] = [];
+		const bothOut: string[] = [];
+		const inlineOut: string[] = [];
+		for (const l of lines) {
+			const who = rnd(4);
+			const next = rnd(3) ? Array.from({ length: rnd(3) + 1 }, (_, i) => `n${round}-${rnd(1000)}-${i}`) : [];
+			agentOut.push(...(who === 1 ? next : [l]));
+			inlineOut.push(...(who === 2 ? next : [l]));
+			bothOut.push(...(who === 1 || who === 2 ? next : [l]));
+		}
+		const [original, agent, both] = [lines, agentOut, bothOut].map(x => x.join('\n'));
+		const kept = foldEdit(original, agent, both);
+		// whatever was folded, undoing the rest gives the kept text, and no line the inline edit left alone changed
+		assert.equal(undoAll(kept, both), kept);
+		const allowed = new Set([...lines, ...inlineOut]);
+		assert.ok(kept.split('\n').every(l => l === '' || allowed.has(l)), 'an agent line was kept');
+	}
+});
+
+t('review: refuses only what Undo would damage', () => {
+	const latin1 = new Uint8Array(Buffer.from('håll', 'latin1'));
+	const utf = new Uint8Array(Buffer.from('håll', 'utf8'));
+	assert.ok(unsafeToReview(latin1, 'h\ufffdll', undefined));
+	assert.ok(unsafeToReview(latin1, 'håll', 'utf8'));
+	assert.equal(unsafeToReview(latin1, 'håll', 'windows1252'), null); // open in the right encoding, saved in it too
+	assert.ok(unsafeToReview(latin1, 'h\ufffdll', 'windows1252')); // but the caller read it as UTF-8
+	assert.equal(unsafeToReview(utf, 'håll', undefined, 'hall'), null);
+	assert.ok(unsafeToReview(utf, 'håll', undefined, 'h\ufffdll')); // was Latin-1 and is UTF-8 now
+	assert.equal(unsafeToReview(new Uint8Array(Buffer.from('a\ufffdb', 'utf8')), 'a\ufffdb', undefined, 'a\ufffd'), null); // the character really is in the file
+});
+
+const bytes = (s: string, enc: BufferEncoding = 'utf8') => new Uint8Array(Buffer.from(s, enc));
+const same = (a: Uint8Array, b: Uint8Array) => assert.equal(Buffer.from(a).toString('hex'), Buffer.from(b).toString('hex'));
+
+t('snapshot: a deleted file comes back byte for byte', () => {
+	for (const text of ['a\r\nb\r\n', '\ufeffusing System;\r\nå\r\n', 'a\nb\r\nc\rd', '', '\ufeff', 'no newline']) {
+		const b = bytes(text);
+		same(bytesFor(norm(stripBom(text)), snapshotOf(b, undefined)), b);
+	}
+	const latin1 = bytes('h\xe5ll\r\n', 'latin1');
+	same(bytesFor('håll\n', snapshotOf(latin1, { text: 'håll\r\n', dirty: false, encoding: 'windows1252' })), latin1);
+	assert.equal(snapshotOf(latin1, undefined), undefined);
+	same(bytesFor('a\nb', undefined), bytes('a\nb'));
+});
+
+t('snapshot: text that differs from the bytes keeps their endings and BOM', () => {
+	const was = snapshotOf(bytes('\ufeffa\r\nB\r\nc\r\n'), undefined);
+	same(bytesFor('a\nb\nc\n', was), bytes('\ufeffa\r\nb\r\nc\r\n'));
+});
+
+t('checkpoint bytes: exact when the file is untouched, else the captured text with its BOM', () => {
+	const file = bytes('\ufeffa\r\nb\n');
+	same(bytesBehind('a\r\nb\r\n', file, { text: 'a\r\nb\r\n', dirty: false, encoding: 'utf8bom' }), file);
+	same(bytesBehind('\ufeffa\r\nb\n', bytes('\ufeffa\r\nCHANGED\n'), undefined), bytes('\ufeffa\r\nb\n'));
+	same(bytesBehind('\ufeffa\r\n', bytes('no bom any more'), undefined), bytes('\ufeffa\r\n'));
+	same(bytesBehind('a\r\nunsaved\r\n', file, { text: 'a\r\nunsaved\r\n', dirty: true, encoding: 'utf8bom' }), bytes('\ufeffa\r\nunsaved\r\n'));
+	same(bytesBehind('a\r\n', undefined, undefined), bytes('a\r\n'));
+	assert.ok(says(file, 'a\nb\n'));
+	assert.ok(!says(bytes('h\xe5ll', 'latin1'), 'håll'));
+	const recs: CheckpointRecord[] = [{ id: 'c1', files: { x: 'h1' } }, { id: 'c2', files: { x: 'h2', y: 'h3' }, raw: { x: 'r2', y: 'r3' } }];
+	assert.equal(rawHashOf(recs, 'c1', 'x'), undefined); // the content comes from c1, so its bytes must too
+	assert.equal(rawHashOf(recs, 'c1', 'y'), 'r3');
+	assert.equal(rawHashOf(recs, 'c2', 'x'), 'r2');
+	assert.equal(rawHashOf(recs, 'nope', 'x'), undefined);
 });
 
 console.log(`${n} tests passed`);

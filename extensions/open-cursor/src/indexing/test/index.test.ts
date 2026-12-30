@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { chunkText } from '../chunker';
 import { makeIgnore } from '../ignore';
 import { VectorStore, normalize } from '../vectorStore';
-import { keywordsOf, rankHits } from '../keywords';
+import { keywordsOf, parseRgLine, rankHits } from '../keywords';
+import { locateRipgrep } from '../rgPath';
 
 let n = 0;
 const t = (name: string, fn: () => void) => { fn(); n++; console.log('ok', name); };
@@ -66,6 +67,38 @@ t('keywords and ranking', () => {
 	assert.equal(r[0].startLine, 7);
 });
 
+t('ripgrep output: Windows line endings and paths', () => {
+	assert.deepEqual(parseRgLine('./src/a.ts:12:const x = 1;'), { file: './src/a.ts', line: 12, text: 'const x = 1;' });
+	assert.deepEqual(parseRgLine('.\\src\\a.ts:3:a: b:4:c\r'), { file: '.\\src\\a.ts', line: 3, text: 'a: b:4:c' });
+	assert.equal(parseRgLine('--'), undefined);
+});
+
+t('ripgrep path: packaged app, other arch, old package, PATH', () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-rg-'));
+	const add = (...p: string[]) => { const f = path.join(root, ...p); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, ''); return f; };
+	const at = (app: string, platform: string, arch: string, p?: string) => locateRipgrep(path.join(root, app), { platform, arch, path: p });
+	const unpacked = ['node_modules.asar.unpacked', '@vscode'];
+
+	const win = add('win', ...unpacked, 'ripgrep-universal', 'bin', 'win32-x64', 'rg.exe');
+	fs.mkdirSync(path.join(root, 'win', 'node_modules'), { recursive: true });
+	assert.equal(at('win', 'win32', 'x64'), win);
+	assert.equal(at('win', 'win32', 'arm64'), win);
+	assert.equal(at('win', 'linux', 'x64'), undefined);
+
+	const source = ['darwin-arm64', 'darwin-x64', 'linux-x64'].map(d => add('src', 'node_modules', '@vscode', 'ripgrep-universal', 'bin', d, 'rg'));
+	assert.equal(at('src', 'darwin', 'x64'), source[1]);
+	assert.equal(at('src', 'darwin', 'riscv64'), undefined); // two to choose from: no guess
+
+	const old = add('old', ...unpacked, 'ripgrep', 'bin', 'rg');
+	assert.equal(at('old', 'linux', 'x64'), old);
+
+	const own = add('tools', 'rg');
+	assert.equal(at('none', 'linux', 'x64', ['relative', path.join(root, 'nope'), path.join(root, 'tools')].join(':')), own);
+	assert.equal(at('src', 'darwin', 'arm64', path.join(root, 'tools')), source[0]); // the bundled one first
+	assert.equal(at('none', 'linux', 'x64', undefined), undefined);
+	fs.rmSync(root, { recursive: true });
+});
+
 // VectorStore persistence (async) runs last.
 import * as os from 'node:os';
 import * as fs from 'node:fs';
@@ -75,11 +108,21 @@ import * as path from 'node:path';
 	const s = new VectorStore();
 	s.dim = 2; s.embedder = 'e';
 	s.set({ key: 'f', sig: 's', chunks: [{ startLine: 1, endLine: 2 }], vectors: normalize(Float32Array.from([3, 4])) });
+	assert.equal(s.changed, true);
 	await s.save(dir);
+	assert.equal(s.changed, false);
+	s.delete('not there');
+	assert.equal(s.changed, false);
 	const r = new VectorStore();
 	assert.equal(await r.load(dir), true);
 	assert.equal(r.embedder, 'e');
 	assert.ok(Math.abs(r.get('f')!.vectors[0] - 0.6) < 1e-6);
+	assert.equal(r.changed, false);
+	r.delete('f');
+	assert.equal(r.changed, true);
+	fs.writeFileSync(path.join(dir, 'file'), '');
+	await assert.rejects(r.save(path.join(dir, 'file')));
+	assert.equal(r.changed, true); // a failed save is tried again
 	fs.rmSync(dir, { recursive: true });
 	console.log('ok vector store save/load');
 	console.log(`${n + 1} tests passed`);

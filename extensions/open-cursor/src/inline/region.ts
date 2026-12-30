@@ -49,6 +49,37 @@ export function computeRegion(text: string, sel: Sel): Region {
 	return { kind: 'lines', start, end, startLine: sl, endLine: el, before: text.slice(0, start), selected: text.slice(start, end), after: text.slice(end) };
 }
 
+/** An applied edit and the text that was around it when it was last looked at. */
+export interface Placed { before: string; replacement: string; after: string }
+
+/** Where the replacement starts after edits elsewhere in the file, or -1 when it is gone or was edited. */
+export function findReplacement(text: string, p: Placed): number {
+	if (text === p.before + p.replacement + p.after) { return p.before.length; }
+	if (!p.replacement) {
+		if (text.startsWith(p.before)) { return p.before.length; }
+		return text.endsWith(p.after) ? text.length - p.after.length : -1;
+	}
+	let idx = -1;
+	let best = Infinity;
+	for (let i = text.indexOf(p.replacement); i >= 0; i = text.indexOf(p.replacement, i + 1)) {
+		const d = Math.abs(i - p.before.length);
+		if (d < best) { best = d; idx = i; }
+	}
+	return idx;
+}
+
+/**
+ * `text` with `original` back in place of the replacement, or undefined when it cannot be found. The user may have
+ * changed the replacement itself, as long as the text around it is untouched.
+ */
+export function withoutReplacement(text: string, p: Placed, original: string): string | undefined {
+	if (text.length >= p.before.length + p.after.length && text.startsWith(p.before) && text.endsWith(p.after)) {
+		return p.before + original + p.after;
+	}
+	const at = findReplacement(text, p);
+	return at < 0 ? undefined : text.slice(0, at) + original + text.slice(at + p.replacement.length);
+}
+
 /** Last `maxLines` lines of s, including a final partial line. */
 export function tailLines(s: string, maxLines: number): string {
 	let idx = s.endsWith('\n') ? s.length - 1 : s.length;

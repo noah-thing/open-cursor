@@ -1,9 +1,9 @@
 /* Plain node test: npx esbuild src/inline/test/inline.test.ts --bundle --platform=node | node */
 import assert from 'node:assert/strict';
 import { FenceParser } from '../fence';
-import { buildInlinePrompt, computeRegion, headLines, tailLines } from '../region';
+import { buildInlinePrompt, computeRegion, findReplacement, headLines, tailLines, withoutReplacement } from '../region';
 import { cleanCommand, stripAnsi, OutputBuffer, buildTerminalPrompt } from '../../terminal/logic';
-import { cleanCommitMessage, truncateDiff, buildCommitPrompt } from '../../scm/logic';
+import { cleanCommitMessage, truncateDiff, buildCommitPrompt, untrackedFiles } from '../../scm/logic';
 
 let n = 0;
 const t = (name: string, fn: () => void) => { fn(); n++; console.log('ok', name); };
@@ -103,6 +103,23 @@ t('terminal: ansi + ring buffer', () => {
 	b.append('a\nb\nc'); b.append('d\ne\nf\ng\nh\n');
 	assert.equal(b.tail(3), 'g\nh');
 	assert.ok(buildTerminalPrompt('list', { os: 'macOS', shell: 'zsh', cwd: '/x', output: 'err' }).includes('Shell: zsh'));
+});
+t('inline edit: find it again and take it out', () => {
+	const p = { before: 'a\nx\n', replacement: 'x', after: '\nz\n' };
+	assert.equal(findReplacement('a\nx\nx\nz\n', p), 4);
+	assert.equal(findReplacement('new\na\nx\nx\nz\n', p), 6); // the nearest of several
+	assert.equal(findReplacement('gone', p), -1);
+	assert.equal(withoutReplacement('a\nx\nx\nz\n', p, 'OLD'), 'a\nx\nOLD\nz\n');
+	assert.equal(withoutReplacement('a\nx\nx, but edited\nz\n', p, 'OLD'), 'a\nx\nOLD\nz\n');
+	assert.equal(withoutReplacement('gone', p, 'OLD'), undefined);
+	const removed = { before: 'a\n', replacement: '', after: '\nz' };
+	assert.equal(withoutReplacement('a\n\nz\nmore', removed, 'OLD'), 'a\nOLD\nz\nmore');
+});
+t('scm: new files count when nothing is staged', () => {
+	const tree = [{ uri: 'changed', status: 5 }, { uri: 'new', status: 7 }];
+	assert.deepEqual(untrackedFiles({ indexChanges: [], workingTreeChanges: tree, untrackedChanges: [] }), ['new']);
+	assert.deepEqual(untrackedFiles({ indexChanges: [], workingTreeChanges: [], untrackedChanges: [{ uri: 'separate' }] }), ['separate']);
+	assert.deepEqual(untrackedFiles({ indexChanges: [{}], workingTreeChanges: tree }), []);
 });
 t('scm: clean message and diff truncation', () => {
 	assert.equal(cleanCommitMessage('```\nfeat: x\n\nbody\n```'), 'feat: x\n\nbody');

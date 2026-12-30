@@ -6,7 +6,8 @@ import * as vscode from 'vscode';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
-import { keywordsOf, rankHits, type KeywordHit } from './keywords';
+import { keywordsOf, parseRgLine, rankHits, type KeywordHit } from './keywords';
+import { locateRipgrep } from './rgPath';
 
 // secrets and heavy dirs never reach the search results
 // Exact secret names only: wide globs hid real source (credentials.ts, secrets.go, .env.d.ts).
@@ -18,13 +19,11 @@ const EXCLUDE_GLOBS = [
 	'node_modules', '.git', '.venv', '__pycache__',
 ];
 
+let rgPath: string | undefined;
+
 export function findRipgrep(): string | undefined {
-	const tail = path.join('@vscode', 'ripgrep', 'bin', process.platform === 'win32' ? 'rg.exe' : 'rg');
-	for (const mod of ['node_modules', 'node_modules.asar.unpacked']) {
-		const p = path.join(vscode.env.appRoot, mod, tail);
-		if (fs.existsSync(p)) { return p; }
-	}
-	return undefined;
+	rgPath ??= locateRipgrep(vscode.env.appRoot);
+	return rgPath;
 }
 
 export async function keywordSearch(query: string, folders: readonly vscode.WorkspaceFolder[], opts: { limit: number; includeGlob?: string; signal: AbortSignal }): Promise<KeywordHit[]> {
@@ -52,14 +51,14 @@ export async function keywordSearch(query: string, folders: readonly vscode.Work
 				const lines = buf.split('\n');
 				buf = final ? '' : lines.pop() ?? '';
 				for (const l of lines) {
-					const m = /^(.+?):(\d+):(.*)$/.exec(l);
+					const m = parseRgLine(l);
 					if (!m) { continue; }
-					const file = path.join(folder.uri.fsPath, m[1]);
-					const text = m[3].toLowerCase();
+					const file = path.join(folder.uri.fsPath, m.file);
+					const text = m.text.toLowerCase();
 					const hit = new Set(kws.filter(k => text.includes(k)));
 					let arr = perFile.get(file);
 					if (!arr) { arr = []; perFile.set(file, arr); }
-					arr.push({ line: Number(m[2]) - 1, kws: hit });
+					arr.push({ line: m.line - 1, kws: hit });
 				}
 			};
 			child.stdout.on('data', d => { buf += d.toString('utf8'); eat(false); if (perFile.size > 5000) { child.kill(); } });

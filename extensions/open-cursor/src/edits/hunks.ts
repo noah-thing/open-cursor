@@ -93,6 +93,30 @@ export function foldAccept(original: string, hunk: Hunk): string {
 	return a.join('\n');
 }
 
+/**
+ * New original snapshot after the user keeps one edit out of several pending ones. `base` is the current text without
+ * that edit. A part of the edit that lies on top of another pending change cannot be told apart from it and stays pending.
+ */
+export function foldEdit(original: string, base: string, current: string): string {
+	const pending = computeHunks(original, base);
+	const lines = splitLines(original);
+	// from the bottom up, so the positions of the edits above stay valid
+	for (const e of computeHunks(base, current).reverse()) {
+		const end = e.origStart + e.origCount;
+		if (pending.some(p => e.origStart < p.curStart + p.curCount && p.curStart < end)) {
+			continue;
+		}
+		let at = e.origStart;
+		for (const p of pending) {
+			if (p.curStart + p.curCount <= e.origStart) {
+				at += p.origCount - p.curCount;
+			}
+		}
+		lines.splice(at, e.origCount, ...e.addedLines);
+	}
+	return lines.join('\n');
+}
+
 /** New current text after the user undoes `hunk`: its removed lines come back. */
 export function applyReject(current: string, hunk: Hunk): string {
 	const b = splitLines(current);

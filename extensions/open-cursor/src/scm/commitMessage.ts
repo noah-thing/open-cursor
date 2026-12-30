@@ -8,7 +8,7 @@ import type { Services } from '../services';
 import { collectText, pickInlineModel } from '../inline/oneshot';
 import { scrub } from '../report/scrub';
 import { isSecretFile } from '../indexing/ignore';
-import { COMMIT_SYSTEM, buildCommitPrompt, cleanCommitMessage, dropSecretSections } from './logic';
+import { COMMIT_SYSTEM, buildCommitPrompt, cleanCommitMessage, dropSecretSections, untrackedFiles } from './logic';
 
 interface GitRepo {
 	readonly rootUri: vscode.Uri;
@@ -64,12 +64,12 @@ export function registerCommitMessage(ctx: vscode.ExtensionContext, services: Se
 				let diff = repo.state.indexChanges.length > 0 ? await repo.diff(true) : '';
 				if (!diff.trim()) { diff = await repo.diff(false); }
 				diff = scrub(dropSecretSections(diff, isSecretFile));
-				const untracked = (repo.state.untrackedChanges ?? []).map(c => vscode.workspace.asRelativePath(c.uri, false)).filter(p => !isSecretFile(p));
+				const untracked = untrackedFiles(repo.state).map(u => vscode.workspace.asRelativePath(u, false)).filter(p => !isSecretFile(p));
 				if (!diff.trim() && untracked.length === 0) { void vscode.window.showInformationMessage('OpenCursor: no changes to describe.'); return; }
 				const recent = (await repo.log({ maxEntries: 8 }).catch(() => [])).map(c => c.message.split('\n')[0]);
 				let rules: { name: string; content: string }[] = [];
 				try { rules = (await services.context.getRules([])).map(r => ({ name: r.name, content: r.content })); } catch { /* optional */ }
-				const prompt = buildCommitPrompt(diff, recent, rules, repo.state.indexChanges.length > 0 ? [] : untracked);
+				const prompt = buildCommitPrompt(diff, recent, rules, untracked);
 				const text = await collectText(services, model, COMMIT_SYSTEM, prompt, ac.signal, {
 					maxTokens: 400, temperature: 0.2,
 					onText: soFar => { if (!hadText) { repo.inputBox.value = cleanCommitMessage(soFar); } },

@@ -34,6 +34,8 @@ export function normalize(v: Float32Array): Float32Array {
 export class VectorStore {
 	embedder = '';
 	dim = 0;
+	/** True when the files in memory differ from the last save or load. A save rewrites every vector, so skip it otherwise. */
+	changed = false;
 	private files = new Map<string, FileEntry>();
 
 	get fileCount(): number { return this.files.size; }
@@ -44,9 +46,9 @@ export class VectorStore {
 	}
 	get(key: string): FileEntry | undefined { return this.files.get(key); }
 	keys(): string[] { return [...this.files.keys()]; }
-	set(entry: FileEntry): void { this.files.set(entry.key, entry); }
-	delete(key: string): void { this.files.delete(key); }
-	clear(): void { this.files.clear(); this.dim = 0; }
+	set(entry: FileEntry): void { this.files.set(entry.key, entry); this.changed = true; }
+	delete(key: string): void { if (this.files.delete(key)) { this.changed = true; } }
+	clear(): void { if (this.files.size) { this.changed = true; } this.files.clear(); this.dim = 0; }
 
 	/** Cosine top-k (vectors are pre-normalised, so a dot product). `filter` is checked per file. */
 	search(query: Float32Array, k: number, filter?: (key: string) => boolean): Hit[] {
@@ -79,11 +81,17 @@ export class VectorStore {
 			meta.files.push({ key: f.key, sig: f.sig, chunks: f.chunks });
 			parts.push(Buffer.from(f.vectors.buffer, f.vectors.byteOffset, f.vectors.byteLength));
 		}
-		// Write the binary first, then the metadata that points at it.
-		await fs.promises.writeFile(path.join(dir, 'vectors.bin.tmp'), Buffer.concat(parts));
-		await fs.promises.rename(path.join(dir, 'vectors.bin.tmp'), path.join(dir, 'vectors.bin'));
-		await fs.promises.writeFile(path.join(dir, 'index.json.tmp'), JSON.stringify(meta));
-		await fs.promises.rename(path.join(dir, 'index.json.tmp'), path.join(dir, 'index.json'));
+		this.changed = false;
+		try {
+			// Write the binary first, then the metadata that points at it.
+			await fs.promises.writeFile(path.join(dir, 'vectors.bin.tmp'), Buffer.concat(parts));
+			await fs.promises.rename(path.join(dir, 'vectors.bin.tmp'), path.join(dir, 'vectors.bin'));
+			await fs.promises.writeFile(path.join(dir, 'index.json.tmp'), JSON.stringify(meta));
+			await fs.promises.rename(path.join(dir, 'index.json.tmp'), path.join(dir, 'index.json'));
+		} catch (e) {
+			this.changed = true;
+			throw e;
+		}
 	}
 
 	async load(dir: string): Promise<boolean> {
@@ -102,6 +110,7 @@ export class VectorStore {
 			this.embedder = meta.embedder;
 			this.dim = meta.dim;
 			this.files = files;
+			this.changed = false;
 			return true;
 		} catch {
 			return false;

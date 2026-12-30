@@ -7,8 +7,10 @@ import * as vscode from 'vscode';
 import { createHash } from 'crypto';
 import type { IPendingEdits, PendingHunk } from '../services';
 import type { PendingFileEdit } from '../shared/protocol';
-import { computeHunks, countChanges, foldAccept, applyReject, norm, type Hunk } from './hunks';
-import { readCurrent, writeDocument, deleteOnDisk } from './fileOps';
+import { computeHunks, countChanges, foldAccept, foldEdit, applyReject, norm, type Hunk } from './hunks';
+import { stripBom, unsafeEncoding, unsafeToReview } from './encoding';
+import { openDoc, openText, readBytes, readCurrent, restoreDocument, takeSnapshot, writeDocument, deleteOnDisk } from './fileOps';
+import { bytesFor, type Snapshot } from './snapshot';
 
 const ORIGINAL_SCHEME = 'open-cursor-original';
 /** CodeLens titles show the real shortcut: Cmd on macOS, Ctrl elsewhere. */
@@ -20,17 +22,27 @@ const BIG_ORIGINAL = 200_000;
 export interface IPendingEditsInternal extends IPendingEdits {
 	/** Drops review state without touching file content. Checkpoint restore uses it. */
 	forget(uris: readonly vscode.Uri[]): void;
+	/**
+	 * Keeps one inline edit and leaves every other pending change up for review. `without` gets the document's text and
+	 * returns it with the edit taken out, or undefined when it cannot find the edit; then all of it stays pending.
+	 * With `alone`, no other inline edit is part of the review, so unless an agent joined in the whole review ends.
+	 */
+	acceptEdit(uri: vscode.Uri, without: (text: string) => string | undefined, alone: boolean): Promise<void>;
 }
 
 interface Session {
 	uri: vscode.Uri;
 	key: string;
 	original: string;
-	readonly existed: boolean;
+	existed: boolean;
 	deleted: boolean;
 	current: string;
 	source: 'agent' | 'inline';
+	/** True once an agent wrote to the file, whatever wrote to it last. */
+	fromAgent: boolean;
 	chatId?: string;
+	/** The file as it was when the review began, for bringing it back after a deletion. */
+	snapshot?: Snapshot;
 	hunks: Hunk[];
 	timer?: ReturnType<typeof setTimeout>;
 }
@@ -40,6 +52,8 @@ interface PersistedSession {
 	original: string;
 	/** Name of a file in the storage folder that holds a large original. */
 	file?: string;
+	/** Name of a file in the storage folder with the bytes that bring a deleted file back. */
+	raw?: string;
 	existed: boolean;
 	deleted: boolean;
 	source: 'agent' | 'inline';
@@ -106,12 +120,13 @@ export function createPendingEdits(ctx: vscode.ExtensionContext): IPendingEditsI
 
 	let persistTimer: ReturnType<typeof setTimeout> | undefined;
 	let lastPersisted = new Map<string, Omit<PersistedSession, 'file'>>();
-	let bigFiles = new Set<string>();
+	let storedFiles = new Set<string>();
+	const storedRaw = new Map<string, Uint8Array>();
 	const storeDir = (): vscode.Uri | undefined => {
 		const base = ctx.storageUri ?? ctx.globalStorageUri;
 		return base ? vscode.Uri.joinPath(base, 'pending-edits') : undefined;
 	};
-	const fileFor = (key: string): string => `${createHash('sha1').update(key).digest('hex')}.txt`;
+	const fileFor = (key: string, ext: 'txt' | 'bin'): string => `${createHash('sha1').update(key).digest('hex')}.${ext}`;
 
 	let persistChain: Promise<unknown> = Promise.resolve();
 	function persistNow(): Promise<void> {
@@ -129,27 +144,49 @@ export function createPendingEdits(ctx: vscode.ExtensionContext): IPendingEditsI
 		if (same) { return; }
 		const snap = list.map(s => ({ uri: s.key, original: s.original, existed: s.existed, deleted: s.deleted, source: s.source, chatId: s.chatId }));
 		lastPersisted = new Map(snap.map(p => [p.uri, p]));
+		const raws = new Map<string, Uint8Array>();
+		for (const s of list) {
+			const bytes = s.deleted ? bytesFor(s.original, s.snapshot) : undefined;
+			if (bytes && Buffer.compare(bytes, Buffer.from(s.original, 'utf8')) !== 0) { raws.set(s.key, bytes); }
+		}
 		const dir = storeDir();
 		const data: PersistedSession[] = [];
 		const used = new Set<string>();
 		for (const p of snap) {
-			if (p.original.length <= BIG_ORIGINAL) { data.push(p); continue; }
+			const bytes = raws.get(p.uri);
+			let raw: string | undefined;
+			if (bytes && dir) {
+				const file = fileFor(p.uri, 'bin');
+				const stored = storedRaw.get(file);
+				try {
+					if (!stored || Buffer.compare(stored, bytes) !== 0) {
+						await vscode.workspace.fs.createDirectory(dir);
+						await vscode.workspace.fs.writeFile(vscode.Uri.joinPath(dir, file), bytes);
+						storedRaw.set(file, bytes);
+					}
+					used.add(file);
+					raw = file;
+				} catch { /* after a reload, Undo brings the text back with plain line endings */ }
+			}
+			if (p.original.length <= BIG_ORIGINAL) { data.push(raw ? { ...p, raw } : p); continue; }
 			if (!dir) { continue; }
-			const file = fileFor(p.uri);
+			const file = fileFor(p.uri, 'txt');
 			try {
 				await vscode.workspace.fs.createDirectory(dir);
 				await vscode.workspace.fs.writeFile(vscode.Uri.joinPath(dir, file), Buffer.from(p.original, 'utf8'));
 				used.add(file);
-				data.push({ ...p, original: '', file });
+				data.push({ ...p, original: '', file, raw });
 			} catch { /* cannot store it; this session just will not survive a reload */ }
 		}
 		await ctx.workspaceState.update(STATE_KEY, data.length ? data : undefined);
 		if (dir) {
-			for (const f of bigFiles) {
-				if (!used.has(f)) { try { await vscode.workspace.fs.delete(vscode.Uri.joinPath(dir, f)); } catch { /* already gone */ } }
+			for (const f of storedFiles) {
+				if (used.has(f)) { continue; }
+				storedRaw.delete(f);
+				try { await vscode.workspace.fs.delete(vscode.Uri.joinPath(dir, f)); } catch { /* already gone */ }
 			}
 		}
-		bigFiles = used;
+		storedFiles = used;
 	}
 	function persistSoon(): void {
 		clearTimeout(persistTimer);
@@ -196,10 +233,21 @@ export function createPendingEdits(ctx: vscode.ExtensionContext): IPendingEditsI
 		}
 	}
 
+	/** CLI agents write files without the checks our own tools make first. Throws when Undo could only damage the file. */
+	async function assertReviewable(uri: vscode.Uri, newContent: string, before: string | undefined): Promise<void> {
+		const bytes = await readBytes(uri);
+		const doc = bytes && await openDoc(uri);
+		const why = doc && unsafeToReview(bytes, newContent, doc.encoding, before);
+		if (why) {
+			throw new Error(`Changes to this file cannot be reviewed because ${why}.`);
+		}
+	}
+
 	async function applyContent(uri: vscode.Uri, newContent: string, source: 'agent' | 'inline', chatId?: string, originalOverride?: string | null, expectedBefore?: string | null) {
 		return excl(async () => {
 			const key = keyOf(uri);
 			let s = sessions.get(key);
+			const snapshot = s ? undefined : await takeSnapshot(uri);
 			if (expectedBefore !== undefined) {
 				// the caller built newContent from expectedBefore (null = file must not exist)
 				const live = await readCurrent(uri);
@@ -207,6 +255,9 @@ export function createPendingEdits(ctx: vscode.ExtensionContext): IPendingEditsI
 				if (!same) {
 					throw new Error('The file changed since it was read. Read it again and retry.');
 				}
+			} else if (source === 'agent') {
+				const before = s ? undefined : originalOverride === undefined ? await readCurrent(uri) : originalOverride ?? undefined;
+				await assertReviewable(uri, newContent, before);
 			}
 			if (!s) {
 				const cur = await readCurrent(uri);
@@ -215,9 +266,11 @@ export function createPendingEdits(ctx: vscode.ExtensionContext): IPendingEditsI
 				}
 				if (originalOverride !== undefined) {
 					// a CLI agent already changed the file on disk, so review against the caller's original
-					s = { uri, key, original: originalOverride === null ? '' : norm(originalOverride), existed: originalOverride !== null, deleted: false, current: cur ?? '', source, chatId, hunks: [] };
+					const original = norm(stripBom(originalOverride ?? ''));
+					const was = originalOverride === null ? undefined : { bytes: Buffer.from(originalOverride, 'utf8'), text: original, utf8: true };
+					s = { uri, key, original, existed: originalOverride !== null, deleted: false, current: cur ?? '', source, fromAgent: false, chatId, snapshot: was, hunks: [] };
 				} else {
-					s = { uri, key, original: cur ?? '', existed: cur !== undefined, deleted: false, current: cur ?? '', source, chatId, hunks: [] };
+					s = { uri, key, original: cur ?? '', existed: cur !== undefined, deleted: false, current: cur ?? '', source, fromAgent: false, chatId, snapshot, hunks: [] };
 				}
 			} else {
 				s.source = source;
@@ -225,6 +278,7 @@ export function createPendingEdits(ctx: vscode.ExtensionContext): IPendingEditsI
 			}
 			await writeDocument(uri, newContent);
 			s.deleted = false;
+			s.fromAgent ||= source === 'agent';
 			s.current = norm(newContent);
 			sessions.set(key, s);
 			settle(s);
@@ -247,8 +301,9 @@ export function createPendingEdits(ctx: vscode.ExtensionContext): IPendingEditsI
 				if (cur === undefined) {
 					throw new Error((await statType(uri)) === undefined ? 'File not found.' : 'The file cannot be read as text, so it was not deleted.');
 				}
-				s = { uri, key, original: cur, existed: true, deleted: false, current: cur, source: 'agent', chatId, hunks: [] };
+				s = { uri, key, original: cur, existed: true, deleted: false, current: cur, source: 'agent', fromAgent: true, chatId, hunks: [] };
 			}
+			s.snapshot ??= await takeSnapshot(uri);
 			s.deleted = true;
 			s.current = '';
 			sessions.set(key, s);
@@ -284,7 +339,7 @@ export function createPendingEdits(ctx: vscode.ExtensionContext): IPendingEditsI
 		if (!s.existed) {
 			await deleteOnDisk(s.uri);
 		} else {
-			await writeDocument(s.uri, s.original);
+			await restoreDocument(s.uri, s.original, bytesFor(s.original, s.snapshot));
 		}
 		endSession(s);
 	}
@@ -305,6 +360,29 @@ export function createPendingEdits(ctx: vscode.ExtensionContext): IPendingEditsI
 				return;
 			}
 			s.original = foldAccept(s.original, h);
+			// a new file with a kept part stays: undoing the rest must not delete it
+			s.existed ||= s.original !== '';
+			settle(s);
+		});
+	}
+
+	function acceptEdit(uri: vscode.Uri, without: (text: string) => string | undefined, alone: boolean): Promise<void> {
+		return excl(async () => {
+			const s = sessions.get(keyOf(uri));
+			if (!s || s.deleted) {
+				return;
+			}
+			if (alone && !s.fromAgent) {
+				return acceptFileInner(s);
+			}
+			const text = (await openDoc(uri))?.getText();
+			const base = text === undefined ? undefined : without(text);
+			// a file the agent created is one change as a whole
+			if (text === undefined || base === undefined || !s.existed) {
+				return;
+			}
+			s.current = norm(text);
+			s.original = foldEdit(s.original, norm(base), s.current);
 			settle(s);
 		});
 	}
@@ -705,10 +783,18 @@ export function createPendingEdits(ctx: vscode.ExtensionContext): IPendingEditsI
 				try {
 					if (!dir) { continue; }
 					p.original = Buffer.from(await vscode.workspace.fs.readFile(vscode.Uri.joinPath(dir, p.file))).toString('utf8');
-					bigFiles.add(p.file);
+					storedFiles.add(p.file);
 				} catch { continue; }
 			}
+			p.original = stripBom(p.original);
 			const uri = vscode.Uri.parse(p.uri);
+			let snapshot: Snapshot | undefined;
+			if (p.raw) {
+				storedFiles.add(p.raw);
+				const dir = storeDir();
+				const bytes = dir && await readBytes(vscode.Uri.joinPath(dir, p.raw));
+				snapshot = bytes && { bytes, text: norm(p.original), utf8: !unsafeEncoding(bytes) };
+			}
 			const cur = p.deleted ? '' : await readCurrent(uri);
 			if (cur === undefined) {
 				continue;
@@ -716,7 +802,12 @@ export function createPendingEdits(ctx: vscode.ExtensionContext): IPendingEditsI
 			if (!p.deleted && cur === p.original) {
 				continue;
 			}
-			const s: Session = { uri, key: p.uri, original: p.original, existed: p.existed, deleted: p.deleted, current: cur, source: p.source, chatId: p.chatId, hunks: [] };
+			// older versions also saved reviews of files that are not UTF-8
+			const disk = p.deleted ? undefined : await readBytes(uri);
+			if (disk && unsafeToReview(disk, p.original, openText(uri)?.encoding)) {
+				continue;
+			}
+			const s: Session = { uri, key: p.uri, original: p.original, existed: p.existed, deleted: p.deleted, current: cur, source: p.source, fromAgent: true, chatId: p.chatId, snapshot, hunks: [] };
 			recompute(s);
 			sessions.set(s.key, s);
 		}
@@ -734,6 +825,6 @@ export function createPendingEdits(ctx: vscode.ExtensionContext): IPendingEditsI
 		onDidChange: onDidChange.event,
 		applyContent, deleteFile, getFiles, getHunks,
 		acceptHunk, rejectHunk, acceptFile, rejectFile, acceptAll, rejectAll, openDiff,
-		forget,
+		forget, acceptEdit,
 	};
 }

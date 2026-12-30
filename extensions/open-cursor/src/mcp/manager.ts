@@ -10,7 +10,7 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
@@ -19,11 +19,17 @@ import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { IMcpManager, McpServerState } from '../services';
 import type { ToolSchema } from '../providers/types';
 import { describeServer, interpolateConfig, isHttp, isProjectSource, mergeLayers, prefixedToolName, type ResolvedServer, type ServerConfig } from './config';
+import { openConnection, type Connection } from './connection';
+import { RestartPlan } from './restart';
 
 const DISABLED_KEY = 'openCursor.mcp.enabledOverrides';
 /** The user's answer per project server: a hash of the config file and the exact config -> allowed or not. */
 const APPROVAL_KEY = 'openCursor.mcp.projectApprovals';
-const CONNECT_TIMEOUT_MS = 30_000;
+/** The first `npx -y` of a server downloads it before it answers. */
+const START_TIMEOUT_MS = 120_000;
+const HTTP_TIMEOUT_MS = 60_000;
+/** How long a tool call waits for servers that are still starting. */
+const WAIT_FOR_START_MS = 30_000;
 const CALL_TIMEOUT_MS = 10 * 60_000;
 
 interface McpTool {
@@ -40,10 +46,16 @@ interface Running {
 	error?: string;
 	transport: McpServerState['transport'];
 	client?: Client;
+	/** Set from the moment a connection is opened, so a stop also ends a server that is still starting. */
+	connection?: Connection;
 	tools: McpTool[];
 	/** Resolves when the first connect attempt finished (ready, error or disabled). */
 	started?: Promise<void>;
 	generation: number;
+	readonly restarts: RestartPlan;
+	restartTimer?: ReturnType<typeof setTimeout>;
+	/** True while the running start attempt is an automatic restart. */
+	restarting?: boolean;
 }
 
 function configFiles(): { source: string; file: string }[] {
@@ -169,37 +181,42 @@ export function createMcpManager(ctx: vscode.ExtensionContext): IMcpManager {
 		return mergeLayers(layers).map(r => ({ ...r, config: interpolateConfig(r.config, vars) }));
 	}
 
-	async function connect(cfg: ServerConfig): Promise<{ client: Client; transport: McpServerState['transport'] }> {
-		const mk = () => new Client({ name: 'open-cursor', version: '0.1.0' }, { capabilities: {} });
+	/** Opens a connection for `s`, unless the server was stopped since the start that asked for it. */
+	async function open(s: Running, gen: number, transport: () => Transport, timeoutMs: number): Promise<Client> {
+		if (gen !== s.generation || disposed) { throw new Error('stopped'); }
+		const c = openConnection(transport(), timeoutMs);
+		s.connection = c;
+		await c.ready;
+		return c.client;
+	}
+
+	async function connect(s: Running, gen: number, cfg: ServerConfig): Promise<{ client: Client; transport: McpServerState['transport'] }> {
 		if (!isHttp(cfg)) {
 			const lp = await resolveLoginPath();
 			const env: Record<string, string> = {};
 			for (const [k, v] of Object.entries(process.env)) { if (typeof v === 'string') { env[k] = v; } }
 			if (lp) { env.PATH = lp; }
 			Object.assign(env, cfg.env);
-			const transport = new StdioClientTransport({
-				command: cfg.command,
-				args: cfg.args ?? [],
-				env,
-				cwd: cfg.cwd ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
-				stderr: 'pipe',
-			});
-			transport.stderr?.on('data', () => undefined); // drain so the child never blocks
-			const client = mk();
-			await withTimeout(client.connect(transport as Transport), CONNECT_TIMEOUT_MS, 'connect');
+			const client = await open(s, gen, () => {
+				const transport = new StdioClientTransport({
+					command: cfg.command,
+					args: cfg.args ?? [],
+					env,
+					cwd: cfg.cwd ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
+					stderr: 'pipe',
+				});
+				transport.stderr?.on('data', () => undefined); // drain so the child never blocks
+				return transport as Transport;
+			}, START_TIMEOUT_MS);
 			return { client, transport: 'stdio' };
 		}
 		const url = new URL(cfg.url);
 		const f = headerFetch(cfg.headers);
 		try {
-			const client = mk();
-			await withTimeout(client.connect(new StreamableHTTPClientTransport(url, { fetch: f }) as Transport), CONNECT_TIMEOUT_MS, 'connect');
-			return { client, transport: 'http' };
+			return { client: await open(s, gen, () => new StreamableHTTPClientTransport(url, { fetch: f }) as Transport, HTTP_TIMEOUT_MS), transport: 'http' };
 		} catch (first) {
 			try {
-				const client = mk();
-				await withTimeout(client.connect(new SSEClientTransport(url, { fetch: f }) as Transport), CONNECT_TIMEOUT_MS, 'connect');
-				return { client, transport: 'sse' };
+				return { client: await open(s, gen, () => new SSEClientTransport(url, { fetch: f }) as Transport, HTTP_TIMEOUT_MS), transport: 'sse' };
 			} catch {
 				throw first;
 			}
@@ -222,6 +239,7 @@ export function createMcpManager(ctx: vscode.ExtensionContext): IMcpManager {
 
 	function startServer(s: Running): Promise<void> {
 		if (s.started) { return s.started; }
+		clearTimeout(s.restartTimer);
 		s.status = 'starting';
 		const gen = s.generation;
 		s.started = (async () => {
@@ -235,20 +253,19 @@ export function createMcpManager(ctx: vscode.ExtensionContext): IMcpManager {
 					fire();
 					return;
 				}
-				const { client, transport } = await connect(s.resolved.config);
-				if (gen !== s.generation || disposed) {
-					await client.close().catch(() => undefined);
-					return;
-				}
+				const { client, transport } = await connect(s, gen, s.resolved.config);
+				if (gen !== s.generation || disposed) { return; } // stopServer ended the connection
 				s.client = client;
 				s.transport = transport;
+				let readyAt = 0;
 				client.onclose = () => {
 					if (s.client === client && s.status === 'ready') {
 						s.status = 'error';
 						s.error = 'Server connection closed';
 						s.client = undefined;
+						s.connection = undefined;
 						s.tools = [];
-						s.started = undefined;
+						restartLater(s, Date.now() - readyAt);
 						fire();
 					}
 				};
@@ -257,13 +274,19 @@ export function createMcpManager(ctx: vscode.ExtensionContext): IMcpManager {
 					try { await refreshTools(s); fire(); } catch { /* keep old list */ }
 				});
 				await refreshTools(s);
+				readyAt = Date.now();
 				s.status = 'ready';
 				s.error = undefined;
+				s.restarting = false;
 			} catch (e) {
 				if (gen !== s.generation) { return; }
 				s.status = 'error';
 				s.error = e instanceof Error ? e.message : String(e);
+				s.client = undefined;
 				s.tools = [];
+				void s.connection?.close(); // it may have connected and then failed to list its tools
+				s.connection = undefined;
+				if (s.restarting) { restartLater(s, 0); }
 			}
 			fire();
 		})();
@@ -271,13 +294,29 @@ export function createMcpManager(ctx: vscode.ExtensionContext): IMcpManager {
 		return s.started;
 	}
 
-	async function stopServer(s: Running): Promise<void> {
+	/** Starts a server again that stopped by itself. The wait grows, and a server that keeps stopping is left off. */
+	function restartLater(s: Running, ranMs: number): void {
+		s.started = undefined;
+		const wait = s.restarts.next(ranMs);
+		if (wait === undefined) {
+			s.restarting = false;
+			s.error = `The server keeps stopping, so it was left off. Reload the MCP servers to try again. Last error: ${s.error}`;
+			return;
+		}
+		s.restarting = true;
+		s.restartTimer = setTimeout(() => void startServer(s), wait);
+	}
+
+	async function stopServer(s: Running, now = false): Promise<void> {
 		s.generation++;
-		const c = s.client;
+		clearTimeout(s.restartTimer);
+		s.restarting = false;
+		const c = s.connection;
+		s.connection = undefined;
 		s.client = undefined;
 		s.tools = [];
 		s.started = undefined;
-		if (c) { await c.close().catch(() => undefined); }
+		await c?.close(now);
 	}
 
 	/** Diff the config against running servers: keep unchanged ones, restart changed, drop removed. */
@@ -295,7 +334,7 @@ export function createMcpManager(ctx: vscode.ExtensionContext): IMcpManager {
 				s = undefined;
 			}
 			if (!s) {
-				s = { name: r.name, resolved: r, sig, status: enabled ? 'starting' : 'disabled', transport: isHttp(r.config) ? 'http' : 'stdio', tools: [], generation: generation++ };
+				s = { name: r.name, resolved: r, sig, status: enabled ? 'starting' : 'disabled', transport: isHttp(r.config) ? 'http' : 'stdio', tools: [], generation: generation++, restarts: new RestartPlan() };
 				if (!enabled) { s.status = 'disabled'; }
 				servers.set(r.name, s);
 			} else if (!enabled && s.status !== 'disabled') {
@@ -363,7 +402,7 @@ export function createMcpManager(ctx: vscode.ExtensionContext): IMcpManager {
 		let entry = toolIndex.get(prefixedName);
 		if (!entry) {
 			// Servers may still be connecting on the first call.
-			await Promise.all([...servers.values()].map(s => s.started).filter(Boolean));
+			await withTimeout(Promise.all([...servers.values()].map(s => s.started)), WAIT_FOR_START_MS, 'start').catch(() => undefined);
 			entry = toolIndex.get(prefixedName);
 		}
 		if (!entry || !entry.server.client) {
@@ -408,7 +447,7 @@ export function createMcpManager(ctx: vscode.ExtensionContext): IMcpManager {
 	}
 
 	async function reload(): Promise<void> {
-		for (const s of servers.values()) { await stopServer(s); }
+		await Promise.all([...servers.values()].map(s => stopServer(s)));
 		servers.clear();
 		await syncOnce();
 	}
@@ -463,7 +502,7 @@ export function createMcpManager(ctx: vscode.ExtensionContext): IMcpManager {
 				disposed = true;
 				clearTimeout(warmup);
 				clearTimeout(reloadTimer);
-				for (const s of servers.values()) { void stopServer(s); }
+				for (const s of servers.values()) { void stopServer(s, true); }
 			},
 		},
 	);

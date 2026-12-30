@@ -7,6 +7,8 @@ export interface CheckpointRecord {
 	readonly id: string;
 	/** uri string to blob hash of the content before the checkpoint; null if the file did not exist. */
 	readonly files: Readonly<Record<string, string | null>>;
+	/** uri string to blob hash of the exact bytes, only for files whose content blob is not those bytes already (not UTF-8). */
+	readonly raw?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -28,4 +30,10 @@ export function planRestore(records: readonly CheckpointRecord[], targetId: stri
 		}
 	}
 	return plan;
+}
+
+/** The hash of the exact bytes of `uri`, from the record planRestore took its content from. */
+export function rawHashOf(records: readonly CheckpointRecord[], targetId: string, uri: string): string | undefined {
+	const start = records.findIndex(r => r.id === targetId);
+	return start === -1 ? undefined : records.slice(start).find(r => uri in r.files)?.raw?.[uri];
 }

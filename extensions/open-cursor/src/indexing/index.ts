@@ -254,7 +254,7 @@ export function createCodebaseIndex(ctx: vscode.ExtensionContext, registry: IPro
 	}
 
 	function saveSoon(): void {
-		if (!dir) { return; }
+		if (!dir || !store.changed) { return; }
 		clearTimeout(saveTimer);
 		saveTimer = setTimeout(() => { void store.save(dir).catch(e => console.error('[open-cursor] index save failed', e)); }, 2000);
 	}
@@ -297,7 +297,7 @@ export function createCodebaseIndex(ctx: vscode.ExtensionContext, registry: IPro
 				});
 				if (ac.signal.aborted) { return; }
 				state = 'ready'; progress = undefined;
-				if (dir) { await store.save(dir); }
+				if (dir && store.changed) { await store.save(dir); }
 			} catch (e) {
 				if (ac.signal.aborted) { return; }
 				state = 'error';
@@ -469,7 +469,7 @@ export function createCodebaseIndex(ctx: vscode.ExtensionContext, registry: IPro
 				disposed = true;
 				clearTimeout(startup); clearTimeout(saveTimer); clearTimeout(dirtyTimer); clearTimeout(reconfigTimer);
 				abort?.abort();
-				if (dir && store.chunkCount) { void store.save(dir).catch(() => undefined); }
+				if (dir && store.chunkCount && store.changed) { void store.save(dir).catch(() => undefined); }
 			},
 		},
 	);

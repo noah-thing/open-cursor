@@ -20,6 +20,12 @@ export interface KeywordHit {
 	score: number;
 }
 
+/** One `file:line:text` line from ripgrep. In a CRLF file the text still ends in \r. */
+export function parseRgLine(line: string): { file: string; line: number; text: string } | undefined {
+	const m = /^(.+?):(\d+):(.*)$/.exec(line.replace(/\r$/, ''));
+	return m ? { file: m[1], line: Number(m[2]), text: m[3] } : undefined;
+}
+
 /** Windowed hit lines -> best 30-line window per file, ranked by distinct keywords then density. */
 export function rankHits(perFile: Map<string, { line: number; kws: Set<string> }[]>, total: number, limit: number): KeywordHit[] {
 	const hits: KeywordHit[] = [];
