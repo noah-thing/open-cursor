@@ -1,8 +1,8 @@
 # Architecture
 
-OpenCursor is a fork of Code - OSS 1.143.1. Nearly everything it adds lives in one built-in extension, `extensions/open-cursor`. A small workbench contribution in core (`src/vs/workbench/contrib/openCursor/`) covers the two things an extension cannot draw: the Cmd+K prompt box inside the editor, and inline diff rendering (removed lines as view zones, Keep and Undo per hunk).
+OpenCursor is a fork of Code - OSS and follows its releases (see Updates from VS Code below). Nearly everything it adds lives in one built-in extension, `extensions/open-cursor`. A small workbench contribution in core (`src/vs/workbench/contrib/openCursor/`) covers the two things an extension cannot draw: the Cmd+K prompt box inside the editor, and inline diff rendering (removed lines as view zones, Keep and Undo per hunk).
 
-Models come from the user: API keys, local servers (Ollama, LM Studio, any OpenAI compatible URL), or an installed agent CLI running on the user's own subscription (Claude Code, Codex, Grok, Gemini CLI, or the free OpenCode). There is no OpenCursor backend.
+Models come from the user: API keys, local servers (Ollama, LM Studio, any OpenAI compatible URL), or an installed agent CLI running on the user's own subscription (Claude Code, Codex, Grok, Antigravity, or the free OpenCode). There is no OpenCursor backend.
 
 ## Extension layout
 
@@ -22,9 +22,20 @@ Models come from the user: API keys, local servers (Ollama, LM Studio, any OpenA
 | `src/settings/`, `webview/src/` | `registerSettings`, plus the chat and settings React apps |
 | `src/extension.ts` | wires the above together |
 
-`package.json` `contributes` is generated. Each module writes `contrib/<module>.json` with any of `commands`, `keybindings`, `configuration` (one object with `title` and `properties`), `menus`, `viewsContainers` and `views`, and `scripts/merge-contrib.mjs` merges them. Do not edit `contributes` by hand.
+Commands, keybindings, settings, menus and views are declared in `package.json` under `contributes`.
 
 Settings live under `openCursor.*`. User level rules, commands and MCP config live in `~/.open-cursor/`. For Cursor users, OpenCursor also reads `~/.cursor/mcp.json`, `.cursor/mcp.json`, `.cursor/rules/*.mdc`, `.cursor/commands/*.md`, `.cursorrules`, `AGENTS.md` and `CLAUDE.md`. Its own files under `.open-cursor/` win on conflicts.
+
+## Updates from VS Code
+
+`.github/workflows/upstream.yml` looks for a new VS Code release four times a day. Microsoft's update server names the commit it ships, and the workflow goes on only when the release tag in `microsoft/vscode` points at that same commit.
+
+1. `scripts/open-cursor/upstream/merge.sh` adds the release to the branch `upstream`, which holds one commit per VS Code release and nothing of ours, and merges it. Files with a known answer, such as `product.json`, are settled by the script.
+2. The extension's types and unit tests run, and VS Code compiles with our parts in it.
+3. The installers are built. Each one is installed and started on a clean Mac, Windows PC and Linux machine, and has to show the chat without any Copilot interface.
+4. The result goes to `main` and is published as the next patch release. The in-app updater takes it from there.
+
+When a step fails nothing is published, and the workflow opens an issue with the conflicting files or the failed run. Patches are taken at once. A new monthly or weekly version waits two days, because its first patch often follows within that time.
 
 ## Bridge between core and the extension
 

@@ -1,0 +1,230 @@
+name: Follow VS Code
+
+# Looks for a new VS Code release four times a day. When there is one: merge it, run the tests, build and
+# start the installers on every system, then publish it as the next OpenCursor release. The in-app updater
+# brings it to users from there. If any step fails nothing is published and an issue says what stopped it.
+on:
+  schedule:
+    - cron: "23 1,7,13,19 * * *"
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Rehearsal. Merge and test this microsoft/vscode commit, publish nothing
+        default: ""
+      retry:
+        description: Try again although an issue for this release is open
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  check:
+    if: github.repository == 'noah-thing/open-cursor'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      go: ${{ steps.r.outputs.go }}
+      tag: ${{ steps.r.outputs.tag }}
+      commit: ${{ steps.r.outputs.commit }}
+      branch: ${{ steps.r.outputs.branch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - id: r
+        env:
+          REHEARSE: ${{ inputs.commit }}
+          RETRY: ${{ inputs.retry }}
+        run: |
+          set -euo pipefail
+          if [ -n "$REHEARSE" ]; then
+            [[ $REHEARSE =~ ^[0-9a-f]{40}$ ]]
+            printf 'go=true\ntag=rehearsal\ncommit=%s\nbranch=upstream-rehearsal\n' "$REHEARSE" | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          out=$(scripts/open-cursor/upstream/check.sh)
+          echo "$out" | tee "$RUNNER_TEMP/check"
+          tag=$(sed -n 's/^tag=//p' "$RUNNER_TEMP/check")
+          go=$(sed -n 's/^update=//p' "$RUNNER_TEMP/check")
+          if [ "$go" = true ] && [ "$RETRY" != true ]; then
+            open=$(gh issue list --state open --limit 200 --json title --jq "[.[] | select(.title == \"VS Code $tag needs a hand\")] | length")
+            if [ "$open" != 0 ]; then echo "an issue for $tag is open already"; go=false; fi
+          fi
+          { sed -n '/^tag=/p;/^commit=/p' "$RUNNER_TEMP/check"; echo "go=$go"; echo "branch=upstream-$tag"; } >> "$GITHUB_OUTPUT"
+
+  merge:
+    needs: check
+    if: needs.check.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    outputs:
+      sha: ${{ steps.push.outputs.sha }}
+      version: ${{ steps.push.outputs.version }}
+      conflicts: ${{ steps.merge.outputs.conflicts }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - id: merge
+        name: Merge ${{ needs.check.outputs.tag }}
+        run: |
+          git config user.name Noah
+          git config user.email 261804785+noah-thing@users.noreply.github.com
+          git branch upstream origin/upstream
+          code=0
+          scripts/open-cursor/upstream/merge.sh "${{ needs.check.outputs.tag }}" "${{ needs.check.outputs.commit }}" || code=$?
+          if [ "$code" = 2 ]; then
+            { echo 'conflicts<<END_OF_LIST'; git diff --name-only --diff-filter=U; echo END_OF_LIST; } >> "$GITHUB_OUTPUT"
+          fi
+          exit "$code"
+      - id: push
+        name: Next version number, then push the branch
+        run: |
+          set -euo pipefail
+          tag="${{ needs.check.outputs.tag }}"
+          (cd extensions/open-cursor && npm version patch --no-git-tag-version >/dev/null)
+          version=$(node -p "require('./extensions/open-cursor/package.json').version")
+          git add extensions/open-cursor/package.json extensions/open-cursor/package-lock.json
+          git commit -q -m "$version: VS Code $tag"
+          git push -f origin "HEAD:refs/heads/${{ needs.check.outputs.branch }}"
+          if [ "$tag" != rehearsal ]; then git push origin upstream; fi
+          printf 'sha=%s\nversion=%s\n' "$(git rev-parse HEAD)" "$version" >> "$GITHUB_OUTPUT"
+          {
+            echo "### OpenCursor $version on VS Code $tag"
+            echo "New product.json keys:"
+            echo '```'
+            diff <(git show origin/main:product.json | jq -r 'keys[]') <(jq -r 'keys[]' product.json) || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  test:
+    needs: [check, merge]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
+      FOUNDRY_LOCAL_SKIP_INSTALL: 1
+      ONNXRUNTIME_NODE_INSTALL: skip
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.merge.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Extension types and tests
+        working-directory: extensions/open-cursor
+        run: npm ci && npm run typecheck && npm test && npm run build
+      - name: Install dependencies
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libkrb5-dev libxkbfile-dev libx11-dev libsecret-1-dev
+          npm install -g "$(node -p "require('./package.json').packageManager.split('+')[0]")"
+          pnpm install --frozen-lockfile
+      - name: Compile VS Code with the OpenCursor parts
+        run: pnpm run gulp compile
+
+  ship:
+    needs: [check, merge, test]
+    if: needs.check.outputs.tag != 'rehearsal'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    permissions:
+      contents: write
+      actions: write
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
+      BRANCH: ${{ needs.check.outputs.branch }}
+      SHA: ${{ needs.merge.outputs.sha }}
+      VERSION: v${{ needs.merge.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.merge.outputs.sha }}
+          fetch-depth: 0
+      - name: Draft release
+        run: |
+          minor=$(echo "$TAG" | cut -d. -f1,2 | tr . _)
+          printf 'OpenCursor now runs on VS Code %s.\n\nWhat changed in VS Code: https://code.visualstudio.com/updates/v%s\n' "$TAG" "$minor" > notes.md
+          gh release create "$VERSION" --draft --target "$SHA" --title "OpenCursor ${VERSION#v}" --notes-file notes.md
+      - name: Build and try the installers on every system
+        run: |
+          set -euo pipefail
+          since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          gh workflow run release.yml --ref "$BRANCH" -f "tag=$VERSION"
+          run=
+          for _ in $(seq 30); do
+            sleep 10
+            run=$(gh run list --workflow release.yml --branch "$BRANCH" --event workflow_dispatch --json databaseId,createdAt --jq "[.[] | select(.createdAt >= \"$since\")][0].databaseId // empty")
+            [ -z "$run" ] || break
+          done
+          [ -n "$run" ]
+          echo "https://github.com/$GITHUB_REPOSITORY/actions/runs/$run" >> "$GITHUB_STEP_SUMMARY"
+          gh run watch "$run" --interval 60 --exit-status > /dev/null
+          test "$(gh release view "$VERSION" --json assets --jq '.assets | length')" = 12
+      - name: Publish
+        run: |
+          set -euo pipefail
+          # fails when main moved during the build; the release then waits for a person
+          git push origin "$SHA:refs/heads/main"
+          gh release edit "$VERSION" --draft=false --latest
+          git push origin ":refs/heads/$BRANCH"
+
+  report:
+    needs: [check, merge, test, ship]
+    if: failure() && needs.check.outputs.tag != 'rehearsal'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.check.outputs.tag }}
+      CONFLICTS: ${{ needs.merge.outputs.conflicts }}
+      VERSION: ${{ needs.merge.outputs.version }}
+      WHERE: "check ${{ needs.check.result }}, merge ${{ needs.merge.result }}, test ${{ needs.test.result }}, ship ${{ needs.ship.result }}"
+    steps:
+      - run: |
+          set -euo pipefail
+          if [ -n "$VERSION" ] && [ "$(gh release view "v$VERSION" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
+            gh release delete "v$VERSION" --yes
+          fi
+          title="VS Code ${TAG:-check} needs a hand"
+          {
+            echo "The automatic update to VS Code ${TAG:-(unknown)} stopped, so nothing was published."
+            echo
+            echo "Steps: $WHERE"
+            echo "Run: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            if [ -n "$CONFLICTS" ]; then
+              echo
+              echo "Both sides changed these files:"
+              echo '```'
+              echo "$CONFLICTS"
+              echo '```'
+            fi
+            echo
+            echo "Merge by hand with \`scripts/open-cursor/upstream/merge.sh\`, or run the workflow again with retry on. Close this issue when it is done."
+          } > body.md
+          if [ "$(gh issue list --state open --limit 200 --json title --jq "[.[] | select(.title == \"$title\")] | length")" = 0 ]; then
+            gh issue create --title "$title" --body-file body.md
+          fi
