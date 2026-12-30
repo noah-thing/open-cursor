@@ -148,7 +148,7 @@ jobs:
     needs: [check, merge, test]
     if: needs.check.outputs.tag != 'rehearsal'
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 350
     permissions:
       contents: write
       actions: write
@@ -180,7 +180,13 @@ jobs:
           done
           [ -n "$run" ]
           echo "https://github.com/$GITHUB_REPOSITORY/actions/runs/$run" >> "$GITHUB_STEP_SUMMARY"
-          gh run watch "$run" --interval 60 --exit-status > /dev/null
+          # GitHub drops a job it finds no machine for, mostly on macOS; the finished ones are kept
+          for try in 1 2 3; do
+            gh run watch "$run" --interval 60 --exit-status > /dev/null && break
+            [ "$try" != 3 ]
+            gh run rerun "$run" --failed
+            sleep 60
+          done
           test "$(gh release view "$VERSION" --json assets --jq '.assets | length')" = 12
       - name: Publish
         run: |

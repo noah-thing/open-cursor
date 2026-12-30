@@ -386,6 +386,9 @@ jobs:
         with:
           name: ${{ matrix.id }}
           path: assets
+      - name: Stop when the build left no installer
+        if: steps.dl.outcome != 'success' && inputs.only == 'all'
+        run: exit 1
       - name: Install with install.sh
         if: steps.dl.outcome == 'success'
         run: |
