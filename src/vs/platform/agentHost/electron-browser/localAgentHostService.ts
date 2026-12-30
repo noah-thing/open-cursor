@@ -116,9 +116,6 @@ import { readSessionMultiRootMetadata, type ComponentToState, type RootState, ty
 
 const LOG_PREFIX = '[AgentHost:renderer]';
 
-// Open Cursor: several Copilot features start the agent process on their own, so it is refused here as well
-const COPILOT_AGENT_HOST_ALLOWED: boolean = false;
-
 /**
  * Until a slowly starting host registers its protocol channel, each attempt fails after the
  * host's one-second unknown-channel timeout. Retrying a local utility process is cheap, so retry
@@ -384,9 +381,6 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 	}
 
 	startAgentHost(): void {
-		if (!COPILOT_AGENT_HOST_ALLOWED) {
-			return;
-		}
 		if (!this._protocolClient) {
 			mark('code/agentHost/willStart');
 			this._startupTelemetry = this._register(this._instantiationService.createInstance(

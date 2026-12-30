@@ -55,6 +55,10 @@ class WorkbenchAgentHostService {
 				createAgentHostOTelPolicyReadiness(defaultAccountService, accountPolicyGateService, logService),
 				undefined,
 			);
+		if (inner instanceof LocalAgentHostServiceClient) {
+			// Open Cursor: several Copilot features start the agent process without asking whether it is enabled
+			inner.startAgentHost = () => { };
+		}
 		return inner as unknown as WorkbenchAgentHostService;
 	}
 }
