@@ -4,7 +4,7 @@
 # time so they do not queue behind each other on the local model.
 # Usage: scripts/open-cursor/test-all.sh [parallel jobs, default 3]
 cd "${0:A:h}/../.."
-source ~/oc-env.sh 2>/dev/null
+[[ -f ~/oc-next-env.sh ]] && source ~/oc-next-env.sh || source ~/oc-env.sh 2>/dev/null
 jobs_max=${1:-3}
 model=(agent checkpoint cmdk tab terminal help-flow)
 ui=()

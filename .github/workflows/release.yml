@@ -64,16 +64,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
+      - name: Install the pnpm version the repository pins
+        shell: bash
+        run: npm install -g "$(node -p "require('./package.json').packageManager.split('+')[0]")"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Install dependencies
         env:
           npm_config_arch: ${{ matrix.arch }}
-        run: |
-          (cd build && npm ci)
-          node build/npm/preinstall.ts
-          npm ci
+        run: pnpm install --frozen-lockfile
       - name: Build extension
         run: cd extensions/open-cursor && npm ci && npm run build
       - name: Package DMG
@@ -110,17 +110,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
+      - name: Install the pnpm version the repository pins
+        shell: bash
+        run: npm install -g "$(node -p "require('./package.json').packageManager.split('+')[0]")"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Install dependencies
         env:
           npm_config_arch: ${{ matrix.arch }}
-          npm_config_foreground_scripts: "true"
-        run: |
-          Push-Location build; npm ci; if ($LASTEXITCODE) { exit 1 }; Pop-Location
-          npm ci
-          if ($LASTEXITCODE) { exit 1 }
+        run: pnpm install --frozen-lockfile
       - name: Build extension
         run: |
           Push-Location extensions/open-cursor
@@ -130,13 +129,13 @@ jobs:
         run: |
           $sdk = (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Directory | Where-Object Name -Match '^10\.' | Sort-Object Name -Descending | Select-Object -First 1).FullName + "\x64"
           $env:PATH = "$sdk;$env:PATH"
-          npm run gulp "vscode-win32-${{ matrix.arch }}-min"
+          pnpm run gulp "vscode-win32-${{ matrix.arch }}-min"
           if ($LASTEXITCODE) { exit 1 }
-          npm run gulp "vscode-win32-${{ matrix.arch }}-inno-updater"
+          pnpm run gulp "vscode-win32-${{ matrix.arch }}-inno-updater"
           if ($LASTEXITCODE) { exit 1 }
       - name: Build installer and portable zip
         run: |
-          npm run gulp "vscode-win32-${{ matrix.arch }}-user-setup"
+          pnpm run gulp "vscode-win32-${{ matrix.arch }}-user-setup"
           if ($LASTEXITCODE) { exit 1 }
           $v = node -p "require('./extensions/open-cursor/package.json').version"
           New-Item -ItemType Directory -Force dist-out | Out-Null
@@ -171,6 +170,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
+      - name: Install the pnpm version the repository pins
+        shell: bash
+        run: npm install -g "$(node -p "require('./package.json').packageManager.split('+')[0]")"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -191,7 +193,7 @@ jobs:
           sudo apt-get install -y pkg-config libkrb5-dev libxkbfile-dev libx11-dev libsecret-1-dev \
             libgbm1 libgtk-3-0 fakeroot dpkg-dev rpm xz-utils
       - name: Build tool dependencies
-        run: cd build && npm ci
+        run: cd build && pnpm install --frozen-lockfile
       - name: Install dependencies (cross toolchain from the upstream sysroot)
         env:
           npm_config_arch: ${{ matrix.arch }}
@@ -200,14 +202,14 @@ jobs:
           ln -sf "$(command -v python3)" "$RUNNER_TEMP/python" || true
           export PATH="$RUNNER_TEMP:$PATH"
           source ./build/azure-pipelines/linux/setup-env.sh
-          node build/npm/preinstall.ts
-          npm ci
+          pnpm run preinstall
+          pnpm install --frozen-lockfile
       - name: Build extension
         run: cd extensions/open-cursor && npm ci && npm run build
       - name: Build client
         run: |
           set -e
-          npm run gulp "vscode-linux-${{ matrix.arch }}-min"
+          pnpm run gulp "vscode-linux-${{ matrix.arch }}-min"
           # The bundles are inside VSCode-linux-<arch> now; free the intermediates.
           rm -rf out-build out-vscode-min out-vscode-reh-min out-vscode-reh-web-min .build/extensions .build/electron
           df -h /
@@ -218,13 +220,13 @@ jobs:
           A="${{ matrix.arch }}"
           mkdir -p dist-out
           tar -C .. -czf "dist-out/OpenCursor-$V-linux-$A.tar.gz" "VSCode-linux-$A"
-          npm run gulp "vscode-linux-$A-prepare-deb"
-          npm run gulp "vscode-linux-$A-build-deb"
+          pnpm run gulp "vscode-linux-$A-prepare-deb"
+          pnpm run gulp "vscode-linux-$A-build-deb"
           cp "$(find .build/linux/deb -name '*.deb' | head -1)" "dist-out/OpenCursor-$V-linux-$A.deb"
           rm -rf .build/linux/deb
           df -h /
-          npm run gulp "vscode-linux-$A-prepare-rpm"
-          npm run gulp "vscode-linux-$A-build-rpm"
+          pnpm run gulp "vscode-linux-$A-prepare-rpm"
+          pnpm run gulp "vscode-linux-$A-build-rpm"
           cp "$(find .build/linux/rpm -name '*.rpm' | head -1)" "dist-out/OpenCursor-$V-linux-$A.rpm"
           rm -rf .build/linux/rpm
           ls -lh dist-out; df -h /
@@ -289,6 +291,9 @@ jobs:
           open-cursor --version | tee version.txt
           grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+' version.txt
           dpkg -s open-cursor | grep -E "Status|Version"
+          command -v xvfb-run >/dev/null || sudo apt-get install -y xvfb >/dev/null
+          npm install --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/pw" playwright-core@1.66.1
+          PLAYWRIGHT_DIR="$RUNNER_TEMP/pw" xvfb-run -a -s "-screen 0 1440x900x24" node scripts/open-cursor/smoke-launch.mjs /usr/share/open-cursor/open-cursor /usr/share/open-cursor/resources/app launch.png
           ! ls /etc/apt/sources.list.d | grep -i vscode
           sudo apt-get remove -y open-cursor
       - name: Install with install.sh (tar.gz fallback)
@@ -300,6 +305,12 @@ jobs:
           test -x "$HOME/.local/bin/open-cursor"
           "$HOME/.local/bin/open-cursor" --version | tee version2.txt
           grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+' version2.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: launch-linux
+          path: launch.png
+          if-no-files-found: ignore
 
   smoke-windows:
     needs: [windows]
@@ -344,6 +355,17 @@ jobs:
           $reg = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | Get-ItemProperty | Where-Object { $_.DisplayName -like '*OpenCursor*' }
           $reg | Select-Object DisplayName, DisplayVersion, Publisher | Format-List
           if (-not $reg) { throw 'not registered for uninstall' }
+          npm install --no-save --no-audit --no-fund --prefix "$env:RUNNER_TEMP\pw" playwright-core@1.66.1
+          $env:PLAYWRIGHT_DIR = "$env:RUNNER_TEMP\pw"
+          $app = Get-ChildItem $dir -Recurse -Directory -Filter app | Where-Object { Test-Path "$($_.FullName)\product.json" } | Select-Object -First 1
+          node scripts/open-cursor/smoke-launch.mjs "$dir\OpenCursor.exe" $app.FullName launch.png
+          if ($LASTEXITCODE) { throw 'OpenCursor did not start properly' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: launch-windows
+          path: launch.png
+          if-no-files-found: ignore
 
   smoke-macos:
     needs: [macos]
@@ -382,3 +404,11 @@ jobs:
           CLI=$(find "$APP/Contents/Resources/app/bin" -maxdepth 1 -type f | head -1)
           "$CLI" --version | tee version.txt
           grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+' version.txt
+          npm install --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/pw" playwright-core@1.66.1
+          PLAYWRIGHT_DIR="$RUNNER_TEMP/pw" node scripts/open-cursor/smoke-launch.mjs "$APP/Contents/MacOS/OpenCursor" "$APP/Contents/Resources/app" launch.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: launch-${{ matrix.id }}
+          path: launch.png
+          if-no-files-found: ignore

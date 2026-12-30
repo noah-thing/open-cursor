@@ -8,7 +8,7 @@ OUT="$(dirname "$ROOT")/VSCode-darwin-$ARCH"
 DIST="$(dirname "$ROOT")/open-cursor-dist"
 cd "$ROOT"
 (cd extensions/open-cursor && node .esbuild.mts)
-npm run gulp "vscode-darwin-$ARCH-min"
+pnpm run gulp "vscode-darwin-$ARCH-min"
 APP="$OUT/OpenCursor.app"
 # Source maps are only useful for crash symbolication; they double the size of out/.
 find "$APP/Contents/Resources/app/out" -name '*.map' -delete

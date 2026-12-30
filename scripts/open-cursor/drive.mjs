@@ -21,7 +21,7 @@ fs.mkdirSync(userData, { recursive: true });
 
 const app = await electron.launch({
 	executablePath: exe,
-	args: [...(packaged ? [] : [root]), '--skip-welcome', '--skip-release-notes', '--disable-workspace-trust', `--user-data-dir=${userData}`, `--extensions-dir=${path.join(os.homedir(), '.oc-test/extensions')}`, workspace],
+	args: [...(packaged ? [] : [root]), '--skip-welcome', '--skip-release-notes', '--use-mock-keychain', '--disable-workspace-trust', `--user-data-dir=${userData}`, `--extensions-dir=${path.join(os.homedir(), '.oc-test/extensions')}`, workspace],
 	env: { ...process.env, ...(packaged ? {} : { VSCODE_DEV: '1', VSCODE_SKIP_PRELAUNCH: '1' }), ...(process.env.OC_ENV ? JSON.parse(process.env.OC_ENV) : {}) },
 	timeout: 60000,
 });
@@ -41,5 +41,7 @@ try {
 	process.exitCode = 1;
 } finally {
 	fs.writeFileSync(path.join(shotsDir, 'console.log'), logs.join('\n'));
-	await app.close().catch(() => {});
+	const main = app.process();
+	await Promise.race([app.close().catch(() => {}), sleep(10_000)]);
+	if (main.exitCode === null) { main.kill('SIGKILL'); }
 }
