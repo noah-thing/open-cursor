@@ -125,10 +125,9 @@ export async function listOpenCodeModels(binary: string, version: string | undef
 		return modelCache.models;
 	}
 	const standalone = openCodeMajor(version) >= 2 ? ['--standalone'] : [];
-	const [m, a] = await Promise.all([
-		runQuick(binary, ['models', ...standalone], { env, timeoutMs: 15_000 }),
-		runQuick(binary, ['auth', 'list', '--format', 'json', ...standalone], { env, timeoutMs: 15_000 }),
-	]);
+	// one after the other: on a fresh install both would create the database, and one of them crashes
+	const m = await runQuick(binary, ['models', ...standalone], { env, timeoutMs: 15_000 });
+	const a = await runQuick(binary, ['auth', 'list', '--format', 'json', ...standalone], { env, timeoutMs: 15_000 });
 	const all = m ? parseOpenCodeModelList(m.stdout + '\n' + m.stderr) : [];
 	if (!all.length) {
 		return fallbackOpenCodeModels();

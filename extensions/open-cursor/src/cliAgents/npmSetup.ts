@@ -1,6 +1,6 @@
 /*---------------------------------------------------------------------------------------------
  *  OpenCursor. MIT License.
- *  Installs an npm based agent CLI (Codex, Gemini CLI) on a computer without Node.js: a private
+ *  Installs an npm based agent CLI (Codex) on a computer without Node.js: a private
  *  copy of the current Node.js LTS from nodejs.org, checked against its published checksums, goes
  *  into ~/.open-cursor/node, and the CLI into ~/.open-cursor/cli. No admin rights, nothing outside
  *  those two folders. No vscode import.

@@ -223,6 +223,12 @@
 .oc-pill-x:hover { background: var(--oc-ink-12); color: var(--oc-fg); }
 .oc-pill.has-thumb .oc-pill-main { padding-left: 2px; }
 .oc-pill-thumb { width: 16px; height: 16px; border-radius: 3px; object-fit: cover; }
+.oc-shots { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.oc-shot { padding: 0; border: 1px solid var(--oc-stroke); border-radius: 8px; overflow: hidden; background: none; cursor: zoom-in; max-width: 100%; }
+.oc-shot:hover { border-color: var(--oc-stroke-3); }
+.oc-shot img { display: block; max-width: 100%; max-height: 120px; object-fit: contain; }
+.oc-shot.is-open { cursor: zoom-out; }
+.oc-shot.is-open img { max-height: none; }
 .oc-pill.is-suggested { background: transparent; border: 1px dashed var(--oc-stroke-3); height: 20px; }
 .oc-pill.is-suggested:hover { background: var(--oc-ink-6); }
 .oc-pill-suggest { display: inline-flex; align-items: center; position: relative; }
@@ -433,7 +439,7 @@ button.oc-tray-head:hover { color: var(--oc-fg); }
 .oc-composer-bar .oc-iconbtn { width: 24px; height: 24px; }
 /* Command permissions: quiet by default, the label drops first when the box is narrow, Full access is tinted so it is never forgotten */
 .oc-composer-bar { container-type: inline-size; }
-.oc-composer-bar > .oc-menu-wrap:has(.oc-perm-chip), .oc-composer-bar > .oc-menu-wrap:has(.oc-effort-chip) { flex: none; }
+.oc-composer-bar > .oc-menu-wrap:has(.oc-perm-chip), .oc-composer-bar > .oc-menu-wrap:has(.oc-effort-chip), .oc-composer-bar > .oc-menu-wrap:has(.oc-mode-chip) { flex: none; }
 .oc-effort-chip { color: var(--oc-fg-3); }
 .oc-perm-chip { color: var(--oc-fg-3); }
 .oc-perm-chip.is-always { color: var(--oc-warn); }

@@ -8,6 +8,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { CliAgentId, TurnHost } from './types';
+import { CLI_HINTS, installCommand } from '../shared/cliHints';
+import { unsafeEncoding } from '../edits/encoding';
 import { stripAnsi } from '../terminal/logic';
 
 export const COMMON_BIN_DIRS = (): string[] => {
@@ -18,8 +20,10 @@ export const COMMON_BIN_DIRS = (): string[] => {
 		return [
 			path.join(h, '.local', 'bin'),
 			path.join(h, '.claude', 'local'),
+			path.join(h, '.grok', 'bin'),
 			path.join(appData, 'npm'),
 			path.join(local, 'Programs', 'claude'),
+			path.join(local, 'agy', 'bin'),
 			path.join(local, 'Microsoft', 'WinGet', 'Links'),
 			path.join(h, 'scoop', 'shims'),
 			path.join(h, '.bun', 'bin'),
@@ -33,6 +37,7 @@ export const COMMON_BIN_DIRS = (): string[] => {
 	return [
 		path.join(h, '.local', 'bin'),
 		path.join(h, '.claude', 'local'),
+		path.join(h, '.grok', 'bin'),
 		'/opt/homebrew/bin',
 		'/usr/local/bin',
 		'/usr/bin',
@@ -67,6 +72,11 @@ export function defaultShell(): string {
 /** Executable names to try in a directory: on Windows the bare name never exists, `claude.exe` or `codex.cmd` does. */
 export function executableNames(name: string): string[] {
 	return process.platform === 'win32' ? [name + '.exe', name + '.cmd', name + '.bat', name] : [name];
+}
+
+/** The value of that variable, whatever its case. */
+export function pathOf(env: NodeJS.ProcessEnv): string {
+	return Object.entries(env).find(([k]) => k.toUpperCase() === 'PATH')?.[1] ?? '';
 }
 
 /** The PATH-like variable in an env object. Windows calls it `Path`, and a second `PATH` key would be ambiguous. */
@@ -442,7 +452,7 @@ export function countLines(text: string): number {
 	return text === '' ? 0 : text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
 }
 
-/** Unicode-safe read for review purposes: returns undefined for missing, binary or huge files. */
+/** Reads a file for review: undefined when it is missing, 'skip' when it is binary, huge or not UTF-8. A BOM stays in the text. */
 export function readTextFile(p: string, maxBytes = 2_000_000): string | undefined | 'skip' {
 	try {
 		const st = fs.statSync(p);
@@ -453,7 +463,7 @@ export function readTextFile(p: string, maxBytes = 2_000_000): string | undefine
 			return 'skip';
 		}
 		const buf = fs.readFileSync(p);
-		if (buf.subarray(0, 8000).includes(0)) {
+		if (buf.subarray(0, 8000).includes(0) || unsafeEncoding(buf)) {
 			return 'skip';
 		}
 		return buf.toString('utf8');
@@ -464,7 +474,7 @@ export function readTextFile(p: string, maxBytes = 2_000_000): string | undefine
 
 /** True when the CLI says the session id we passed no longer exists (history cleared, a failed first turn). */
 export function isStaleSessionError(text: string | undefined): boolean {
-	return /no (?:saved )?(?:session|conversation)s?\b|(?:session|conversation) (?:was )?not found|not find (?:the |that )?(?:session|conversation)|could not (?:find|resume)[^\n]{0,40}(?:session|conversation)|could not resume|unknown session|no such session|session [0-9a-f-]{8,} (?:does not exist|is invalid)/i.test(stripAnsi(text ?? ''));
+	return /no (?:saved )?(?:session|conversation)s?\b|(?:session|conversation) (?:"[^"]+" )?(?:was )?not found|not find (?:the |that )?(?:session|conversation)|could not (?:find|resume)[^\n]{0,40}(?:session|conversation)|could not resume|unknown session|no such session|no rollout found|session [0-9a-f-]{8,} (?:does not exist|is invalid)/i.test(stripAnsi(text ?? ''));
 }
 
 /** Wraps a host so a runner can tell whether the CLI produced anything the user would see. */
@@ -478,9 +488,9 @@ export function watchOutput(host: TurnHost): { host: TurnHost; produced: () => b
  * A CLI that exits 0 with no text and no result event but printed to stderr failed quietly.
  * Returns the message to show, or undefined when the turn was fine.
  */
-export function silentFailure(agent: CliAgentId, produced: boolean, sawResult: boolean, stderr: string): string | undefined {
+export function silentFailure(agent: CliAgentId, produced: boolean, sawResult: boolean, stderr: string, label?: string): string | undefined {
 	const err = stderr.split('\n').filter(l => !/rmcp::transport|^Reading additional input/.test(l)).join('\n').trim();
-	return !produced && !sawResult && err ? friendlyError(agent, err) : undefined;
+	return !produced && !sawResult && err ? friendlyError(agent, err, label) : undefined;
 }
 
 const HTTP = (code: number): string => `(?:\\b(?:status\\w*|response)\\b[^\\n]{0,16}\\b${code}\\b|\\bhttp(?:/[\\d.]+)?[ :]+(?:error |status )?${code}\\b|\\b${code}\\b[^\\n]{0,24}\\b(?:unauthori[sz]ed|forbidden|too many|rate|authentication)\\b)`;
@@ -495,13 +505,13 @@ const RATE_LIMITED = new RegExp(
 );
 
 /** Short friendly hints for common failures. */
-export function friendlyError(agent: CliAgentId, text: string): string {
+export function friendlyError(agent: CliAgentId, text: string, product?: string): string {
 	// CLIs color their errors for a terminal; the codes would show as junk in the chat
 	const raw = stripAnsi(text).trim();
-	const login = { 'claude-code': '`claude login`', codex: '`codex login`', grok: '`grok login`', 'gemini-cli': '`gemini` (and sign in)', opencode: '`opencode auth login`' }[agent];
-	const label = { 'claude-code': 'Claude Code', codex: 'Codex', grok: 'Grok', 'gemini-cli': 'Gemini CLI', opencode: 'OpenCode' }[agent];
+	const login = { 'claude-code': '`claude login`', codex: '`codex login`', grok: '`grok login`', 'gemini-cli': product === 'Antigravity' ? '`agy login`' : '`gemini` (and sign in)', opencode: '`opencode auth login`' }[agent];
+	const label = product ?? { 'claude-code': 'Claude Code', codex: 'Codex', grok: 'Grok', 'gemini-cli': 'Gemini CLI', opencode: 'OpenCode' }[agent];
 	if (agent === 'gemini-cli' && /IneligibleTierError|no longer supported for Gemini Code Assist/i.test(raw)) {
-		return 'Google no longer lets Gemini CLI sign in with a personal Google account. Use a Gemini API key instead: save one under Settings > Models > Providers > Google Gemini (the key is free from Google AI Studio) and OpenCursor passes it to Gemini CLI, or set GEMINI_API_KEY in your environment.';
+		return 'Google replaced Gemini CLI with Antigravity for personal Google accounts. Install it with `' + installCommand(CLI_HINTS['gemini-cli']) + '`, then run `agy login` and sign in with the same account. Gemini CLI itself still works with an API key: save one under Settings > Models > Providers > Google Gemini.';
 	}
 	// OpenCode's free models need no account, so a sign in message would send the user down the wrong road
 	if (agent !== 'opencode' && NOT_SIGNED_IN.test(raw)) {

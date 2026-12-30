@@ -17,6 +17,7 @@ export type ContextKind =
 	| 'rule' // a .cursor/rules file
 	| 'chat' // a past chat (summary is injected)
 	| 'lints' // current diagnostics
+	| 'page' // an element or the console of a page in the built-in browser
 	| 'image';
 
 export interface ContextItem {

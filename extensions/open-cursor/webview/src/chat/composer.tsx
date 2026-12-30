@@ -291,26 +291,31 @@ export function Composer({ chat, models, settings, mode, modelId, text, contexts
 		}
 	};
 
-	const addImageFile = (file: File): void => {
-		if (file.size > MAX_IMAGE_BYTES) {
-			setImageNote('Image is over 5 MB and was not added.');
-			return;
-		}
-		const reader = new FileReader();
-		reader.onload = () => {
-			const dataUrl = String(reader.result);
-			const name = file.name && file.name !== 'image.png' ? file.name : 'Pasted image';
-			post({ type: 'pasteImage', dataUrl, name });
-			onContexts([...contexts, { id: localId('img'), kind: 'image', label: name, content: dataUrl }]);
-		};
-		reader.readAsDataURL(file);
+	const latest = useRef(contexts);
+	latest.current = contexts;
+	const addImages = async (files: File[]): Promise<void> => {
+		const fits = files.filter(f => f.size <= MAX_IMAGE_BYTES);
+		if (fits.length < files.length) { setImageNote('Images over 5 MB were not added.'); }
+		const read = (file: File): Promise<ContextItem | undefined> => new Promise(resolve => {
+			const reader = new FileReader();
+			reader.onload = () => {
+				const dataUrl = String(reader.result);
+				const name = file.name && file.name !== 'image.png' ? file.name : 'Pasted image';
+				post({ type: 'pasteImage', dataUrl, name });
+				resolve({ id: localId('img'), kind: 'image', label: name, content: dataUrl });
+			};
+			reader.onerror = () => resolve(undefined);
+			reader.readAsDataURL(file);
+		});
+		const added = (await Promise.all(fits.map(read))).filter((x): x is ContextItem => !!x);
+		if (added.length) { onContexts([...latest.current, ...added]); }
 	};
 
 	const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>): void => {
 		const files = [...e.clipboardData.files].filter(f => f.type.startsWith('image/'));
 		if (files.length) {
 			e.preventDefault();
-			files.forEach(addImageFile);
+			void addImages(files);
 		}
 	};
 
@@ -320,7 +325,7 @@ export function Composer({ chat, models, settings, mode, modelId, text, contexts
 		const uriList = e.dataTransfer.getData('text/uri-list');
 		if (files.length) {
 			e.preventDefault();
-			files.forEach(addImageFile);
+			void addImages(files);
 		} else if (uriList) {
 			e.preventDefault();
 			const added: ContextItem[] = [];

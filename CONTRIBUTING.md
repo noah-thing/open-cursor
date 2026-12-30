@@ -15,7 +15,7 @@ Open an [issue](https://github.com/noah-thing/open-cursor/issues/new) with:
 
 1. Fork the repo and create a branch from `main`.
 2. Most of OpenCursor lives in `extensions/open-cursor`. Build it with `npm ci` and `node .esbuild.mts` in that folder.
-3. Run `npm run typecheck` there, and the unit tests next to the code you changed (`src/**/test`).
+3. Run `npm run typecheck` there, and `npm test` for the unit tests.
 4. Keep changes to upstream VS Code files small, so newer Code - OSS releases keep merging cleanly.
 5. Describe what changed and why, with a screenshot for anything visual.
 

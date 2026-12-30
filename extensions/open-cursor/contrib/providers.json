@@ -20,7 +20,11 @@
 			},
 			"openCursor.models.enabled": {
 				"type": "array", "items": { "type": "string" }, "default": [],
-				"markdownDescription": "Model ids shown in the picker. Empty shows every available model."
+				"markdownDescription": "Show only these model ids in the picker. Empty shows every available model."
+			},
+			"openCursor.models.hidden": {
+				"type": "array", "items": { "type": "string" }, "default": [],
+				"markdownDescription": "Model ids left out of the picker. The switches in OpenCursor Settings > Models write this list."
 			},
 			"openCursor.models.custom": {
 				"type": "array", "default": [],

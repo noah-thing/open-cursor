@@ -7,9 +7,28 @@ import type { AssistantMessage, MessagePart, ToolPart, UserMessage } from '../..
 import { Icon } from '../common/icons';
 import { Markdown } from './markdown';
 import { post } from './host';
-import { ContextPill, ErrorCard, ExploreGroup, Thinking, ToolPartView, isExploreTool } from './parts';
+import { ContextPill, ErrorCard, ExploreGroup, SentContext, Thinking, ToolPartView, isExploreTool } from './parts';
 import { basename } from './util';
 import { toolActivity } from './live';
+
+function CopyButton({ text, label }: { readonly text: string; readonly label: string }): ReactElement {
+	const [copied, setCopied] = useState(false);
+	return (
+		<button
+			type="button"
+			className="oc-iconbtn"
+			title={label}
+			aria-label={label}
+			onClick={() => {
+				post({ type: 'copy', text });
+				setCopied(true);
+				setTimeout(() => setCopied(false), 1200);
+			}}
+		>
+			<Icon name={copied ? 'check' : 'copy'} size={14} />
+		</button>
+	);
+}
 
 type Node =
 	| { kind: 'part'; part: MessagePart; key: string }
@@ -112,7 +131,6 @@ export const AssistantBlock = memo(function AssistantBlock({ message, chatId, sh
 }): ReactElement {
 	const nodes = useMemo(() => buildNodes(message.parts), [message.parts]);
 	const fullText = useMemo(() => message.parts.filter((p): p is Extract<MessagePart, { type: 'text' }> => p.type === 'text').map(p => p.text).join('\n\n'), [message.parts]);
-	const [copied, setCopied] = useState(false);
 	return (
 		<div className={'oc-assistant' + (message.done ? '' : ' is-running')} data-done={message.done}>
 			{nodes.map(n => {
@@ -145,19 +163,7 @@ export const AssistantBlock = memo(function AssistantBlock({ message, chatId, sh
 			{message.done && fullText ? (
 				<div className="oc-assistant-foot">
 					<RunSummary message={message} />
-					<button
-						type="button"
-						className="oc-iconbtn"
-						title="Copy response"
-						aria-label="Copy response"
-						onClick={() => {
-							post({ type: 'copy', text: fullText });
-							setCopied(true);
-							setTimeout(() => setCopied(false), 1200);
-						}}
-					>
-						<Icon name={copied ? 'check' : 'copy'} size={14} />
-					</button>
+					<CopyButton text={fullText} label="Copy response" />
 				</div>
 			) : null}
 		</div>
@@ -173,17 +179,23 @@ function useAutosize(ref: React.RefObject<HTMLTextAreaElement | null>, value: st
 	}, [ref, value]);
 }
 
-export const UserBubble = memo(function UserBubble({ message, chatId, running, editing, onEditChange }: {
+/** How long a click waits before it opens the editor, so a double click can select a word instead. */
+const EDIT_DELAY_MS = 230;
+
+export const UserBubble = memo(function UserBubble({ message, chatId, running, editing, submitWithModEnter, onEditChange }: {
 	readonly message: UserMessage;
 	readonly chatId: string;
 	readonly running: boolean;
 	readonly editing: boolean;
+	readonly submitWithModEnter: boolean;
 	readonly onEditChange: (id: string | undefined) => void;
 }): ReactElement {
 	const [text, setText] = useState(message.text);
 	const [revert, setRevert] = useState(true);
 	const [confirming, setConfirming] = useState(false);
 	const ref = useRef<HTMLTextAreaElement>(null);
+	const editTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	useEffect(() => () => clearTimeout(editTimer.current), []);
 	useAutosize(ref, text);
 	useEffect(() => {
 		if (editing) {
@@ -200,8 +212,9 @@ export const UserBubble = memo(function UserBubble({ message, chatId, running, e
 		onEditChange(undefined);
 	};
 	const onKey = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
+		if (e.nativeEvent.isComposing) { return; }
 		if (e.key === 'Escape') { e.preventDefault(); onEditChange(undefined); }
-		else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); }
+		else if (e.key === 'Enter' && (submitWithModEnter ? e.metaKey || e.ctrlKey : !e.shiftKey && !e.altKey)) { e.preventDefault(); submit(); }
 	};
 
 	if (editing) {
@@ -237,21 +250,23 @@ export const UserBubble = memo(function UserBubble({ message, chatId, running, e
 				tabIndex={0}
 				onClick={e => {
 					if ((e.target as HTMLElement).closest('button,a,textarea')) { return; }
-					if (window.getSelection()?.toString()) { return; }
-					onEditChange(message.id);
+					clearTimeout(editTimer.current);
+					if (e.detail > 1) { return; }
+					editTimer.current = setTimeout(() => {
+						if (!window.getSelection()?.toString()) { onEditChange(message.id); }
+					}, EDIT_DELAY_MS);
 				}}
 				onKeyDown={e => {
 					if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); onEditChange(message.id); }
 				}}
 				title="Click to edit and resubmit"
 			>
-				{message.context.length ? (
-					<div className="oc-pills">{message.context.map(c => <ContextPill key={c.id} item={c} />)}</div>
-				) : null}
+				<SentContext items={message.context} />
 				<div className="oc-user-text">{message.text}</div>
-				{message.checkpointId && !confirming ? (
+				{!confirming ? (
 					<div className="oc-bubble-actions">
-						<button
+						{message.text ? <CopyButton text={message.text} label="Copy message" /> : null}
+						{message.checkpointId ? <button
 							type="button"
 							className="oc-iconbtn"
 							title={running ? 'Stop the agent to restore' : 'Restore checkpoint'}
@@ -260,7 +275,7 @@ export const UserBubble = memo(function UserBubble({ message, chatId, running, e
 							onClick={() => setConfirming(true)}
 						>
 							<Icon name="restore" size={14} />
-						</button>
+						</button> : null}
 					</div>
 				) : null}
 			</div>

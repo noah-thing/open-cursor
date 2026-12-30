@@ -8,7 +8,6 @@ import * as vscode from 'vscode';
 import * as nodePath from 'node:path';
 import * as os from 'node:os';
 import type { Services } from '../services';
-import type { ModelInfo } from '../providers/types';
 import { cliHint, installCommand } from '../shared/cliHints';
 import { isAllowedExternalUrl } from '../shared/externalLink';
 import {
@@ -144,6 +143,7 @@ class SettingsPanel implements vscode.Disposable {
 			vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('openCursor')) { push(); } }),
 			vscode.workspace.onDidChangeWorkspaceFolders(push),
 		);
+		void this.migrateEnabledList().catch(() => undefined);
 	}
 
 	open(section?: SettingsSection): void {
@@ -222,29 +222,29 @@ class SettingsPanel implements vscode.Disposable {
 		this.post({ type: 'toast', kind, text });
 	}
 
-	private async allModels(config: ConfigValues): Promise<ModelInfo[]> {
-		const current = this.services.registry.getModels();
-		if (!config['models.enabled'].length) {
-			void this.ctx.globalState.update(MODELS_CACHE_KEY, current);
-			return current;
-		}
-		const cached = this.ctx.globalState.get<ModelInfo[]>(MODELS_CACHE_KEY, []);
-		const map = new Map<string, ModelInfo>();
-		for (const m of cached) { map.set(m.id, m); }
-		for (const m of current) { map.set(m.id, m); }
-		return [...map.values()];
+	/**
+	 * Up to 0.1.10 unticking a model saved a list of the ones to show, which also hid every model that
+	 * turned up later. Turn such a list into the ids it left out, using the models known when it was made.
+	 */
+	private async migrateEnabledList(): Promise<void> {
+		const enabled = cfg().inspect<string[]>('models.enabled')?.globalValue ?? [];
+		const known = this.ctx.globalState.get<{ id: string }[]>(MODELS_CACHE_KEY, []);
+		if (!enabled.length || !known.length) { return; }
+		const hidden = new Set([...readConfig()['models.hidden'], ...known.map(m => m.id).filter(id => !enabled.includes(id))]);
+		await this.setConfig('models.hidden', [...hidden]);
+		await this.setConfig('models.enabled', []);
+		await this.ctx.globalState.update(MODELS_CACHE_KEY, undefined);
 	}
 
 	private async buildState(): Promise<SettingsState> {
 		const config = readConfig();
 		const { registry, cli, mcp, index, context } = this.services;
-		const all = await this.allModels(config);
-		const enabled = new Set(config['models.enabled']);
-		const models: ModelRow[] = all.filter((m): m is typeof m & { provider: ModelRow['provider'] } => m.provider !== 'free').map(m => ({
+		const shown = new Set(registry.getModels().map(m => m.id));
+		const models: ModelRow[] = registry.getAllModels().filter((m): m is typeof m & { provider: ModelRow['provider'] } => m.provider !== 'free').map(m => ({
 			id: m.id,
 			label: m.label,
 			provider: m.provider,
-			enabled: enabled.size === 0 || enabled.has(m.id),
+			enabled: shown.has(m.id),
 			custom: !!m.custom,
 			contextWindow: m.contextWindow,
 			supportsFim: !!m.supportsFim,
@@ -262,7 +262,8 @@ class SettingsPanel implements vscode.Disposable {
 				version: a.version,
 				loggedIn: a.loggedIn,
 				installHint: installCommand(cliHint(a.id)),
-				loginHint: cliHint(a.id).login,
+				loginHint: cliHint(a.id, a.binaryPath).login,
+				models: a.models.map(x => ({ id: `cli:${a.id}/${x.id}`, label: x.label })),
 			}));
 		} catch { /* detection failed, show none */ }
 		const commands: CommandRow[] = await context.getSlashCommands().then(list => list.map(c => ({ name: c.name, description: c.description, source: c.source }))).catch(() => []);
@@ -365,13 +366,11 @@ class SettingsPanel implements vscode.Disposable {
 			}
 			case 'setModelEnabled': {
 				const config = readConfig();
-				const all = await this.allModels(config);
-				const ids = all.map(x => x.id);
-				const current = config['models.enabled'];
-				const set = new Set(current.length ? current : ids);
-				if (m.enabled) { set.add(m.id); } else { set.delete(m.id); }
-				const next = set.size >= ids.length && ids.every(id => set.has(id)) ? [] : [...set];
-				await this.setConfig('models.enabled', next);
+				const hidden = new Set(config['models.hidden']);
+				if (m.enabled) { hidden.delete(m.id); } else { hidden.add(m.id); }
+				await this.setConfig('models.hidden', [...hidden]);
+				// a list written by hand in settings.json still decides what shows
+				if (m.enabled && config['models.enabled'].length) { await this.setConfig('models.enabled', [...new Set([...config['models.enabled'], m.id])]); }
 				return;
 			}
 			case 'refreshModels':

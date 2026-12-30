@@ -24,9 +24,10 @@ const scrollPositions: Record<string, number> = {};
 // Small on purpose: a larger slack kept following the stream after the user had scrolled up a little.
 const BOTTOM_SLACK = 8;
 
-const MessageList = memo(function MessageList({ chat, showThinking, editingId, setEditingId, scrollTo }: {
+const MessageList = memo(function MessageList({ chat, showThinking, submitWithModEnter, editingId, setEditingId, scrollTo }: {
 	readonly chat: Chat;
 	readonly showThinking: boolean;
+	readonly submitWithModEnter: boolean;
 	readonly editingId: string | undefined;
 	readonly setEditingId: (id: string | undefined) => void;
 	readonly scrollTo: string | undefined;
@@ -47,6 +48,13 @@ const MessageList = memo(function MessageList({ chat, showThinking, editingId, s
 		const el = scroller.current;
 		if (el) { el.scrollTop = el.scrollHeight; }
 	}, []);
+	/** Follows a streaming answer, except while text in the chat is selected: scrolling would move it from under the pointer. */
+	const follow = useCallback(() => {
+		if (!stick.current) { return; }
+		const sel = window.getSelection();
+		if (sel && !sel.isCollapsed && scroller.current?.contains(sel.anchorNode)) { return; }
+		toBottom();
+	}, [toBottom]);
 
 	useLayoutEffect(() => {
 		const saved = scrollPositions[chat.id];
@@ -70,17 +78,15 @@ const MessageList = memo(function MessageList({ chat, showThinking, editingId, s
 		}
 	}, [lastIsUser, messageCount, toBottom]);
 
-	useLayoutEffect(() => {
-		if (stick.current) { toBottom(); }
-	}, [chat, toBottom]);
+	useLayoutEffect(follow, [chat, follow]);
 
 	useEffect(() => {
 		const c = content.current;
 		if (!c || typeof ResizeObserver === 'undefined') { return; }
-		const ro = new ResizeObserver(() => { if (stick.current) { toBottom(); } });
+		const ro = new ResizeObserver(follow);
 		ro.observe(c);
 		return () => ro.disconnect();
-	}, [toBottom]);
+	}, [follow]);
 
 	useEffect(() => {
 		if (!scrollTo) { return; }
@@ -138,7 +144,7 @@ const MessageList = memo(function MessageList({ chat, showThinking, editingId, s
 					{chat.messages.map(m => (
 						<div key={m.id} className={'oc-msg is-' + m.role + (seen.current!.ids.has(m.id) ? ' is-history' : '')} data-mid={m.id}>
 							{m.role === 'user' ? (
-								<UserBubble message={m} chatId={chat.id} running={running} editing={editingId === m.id} onEditChange={setEditingId} />
+								<UserBubble message={m} chatId={chat.id} running={running} editing={editingId === m.id} submitWithModEnter={submitWithModEnter} onEditChange={setEditingId} />
 							) : (
 								<AssistantBlock message={m} chatId={chat.id} showThinking={showThinking} current={m === chat.messages[chat.messages.length - 1]} onRetry={retry} />
 							)}
@@ -442,7 +448,7 @@ export function App(): ReactElement {
 					{home && help ? <HelpTop /> : home ? (
 						<HomeTop workspaceName={state.workspaceName} />
 					) : (
-						<MessageList chat={chat} showThinking={state.settings.showThinking} editingId={editingId} setEditingId={setEditingId} scrollTo={editingId} />
+						<MessageList chat={chat} showThinking={state.settings.showThinking} submitWithModEnter={state.settings.submitWithModEnter} editingId={editingId} setEditingId={setEditingId} scrollTo={editingId} />
 					)}
 					<div className="oc-dock" ref={dockRef}>
 						{state.notice ? <NoticeCard n={state.notice} onDone={() => dispatch({ kind: 'noticeDone' })} /> : null}

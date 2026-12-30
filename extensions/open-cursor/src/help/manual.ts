@@ -30,7 +30,7 @@ Pick the mode with the chip at the bottom left of the box, or Cmd+. to cycle. Th
 
 ## Models
 The model chip next to the mode chip picks the model for this chat. Models come from three kinds of sources:
-- Subscriptions: run an AI coding CLI you already pay for (Claude Code, Codex, Grok, Gemini CLI) or the free OpenCode. OpenCursor keeps its own chat, review and checkpoints; the CLI does the thinking, and the use counts against that plan. Install or sign in from the start screen of a new chat (Subscriptions tab) or Settings > Subscriptions. [Subscriptions](opencursor:settings/subscriptions)
+- Subscriptions: run an AI coding CLI you already pay for (Claude Code, Codex, Grok, Antigravity) or the free OpenCode. OpenCursor keeps its own chat, review and checkpoints; the CLI does the thinking, and the use counts against that plan. Install or sign in from the start screen of a new chat (Subscriptions tab) or Settings > Subscriptions. [Subscriptions](opencursor:settings/subscriptions)
 - Local: Ollama, LM Studio or any OpenAI compatible server, on this computer or another one on the network. Set the address on the start screen (Local tab) or Settings > Models.
 - API keys: Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek, xAI, Mistral, Groq, NVIDIA, Z.ai, SambaNova, or a custom OpenAI compatible endpoint. Paste a key on the start screen (API keys tab) or in Settings > Models > Providers. Keys are stored in the system keychain and checked with the provider before use. [Models settings](opencursor:settings/models)
 - First time setup is easiest on the start screen of a new chat: the Connect panel with tabs Subscriptions, Local and API keys. [Connect a model](opencursor:connect)
@@ -50,7 +50,7 @@ Free models are on their own page, also reachable with the "Get Free Models" com
 ## Reviewing changes
 Agent edits land as pending changes, never silently. Changed lines show inline in the editor and a review bar appears above the chat box.
 - Keep or undo one change: Cmd+Y / Cmd+N with the cursor in it.
-- Keep or undo the whole file: Cmd+Enter / Cmd+Backspace. Undo every change: Cmd+Shift+Backspace.
+- Keep or undo the whole file: Option+Shift+Enter / Option+Shift+Backspace. Undo every change: Cmd+Shift+Backspace.
 - Move between changes: Alt+J / Alt+K, between files: Alt+L / Alt+H.
 - The review bar also has Keep all and Undo all, and opens each file's diff.
 
@@ -60,7 +60,7 @@ The agent asks before running a shell command unless allowed. The shield chip ne
 - Allowlist: commands starting with listed words run; the rest ask. The default.
 - Auto: safe commands run; the agent asks before anything that deletes, installs, publishes or goes online.
 - Full access: every command and MCP tool runs without asking.
-The Denylist always asks. File edits never ask in any level. Claude Code follows every level. Codex, Gemini CLI, Grok and OpenCode cannot stop to ask, so below Full access a command that needs approval is refused instead. Codex runs no commands in Ask; in Allowlist and Auto its commands run in a sandbox limited to the project, offline. [General settings](opencursor:settings/general)
+The Denylist always asks. File edits never ask in any level. Claude Code follows every level. Codex, Antigravity, Grok and OpenCode cannot stop to ask, so below Full access a command that needs approval is refused instead. Codex runs no commands in Ask; in Allowlist and Auto its commands run in a sandbox limited to the project, offline. [General settings](opencursor:settings/general)
 
 ## Context
 - Type @ in the box to attach files, folders, code symbols, git changes, lint errors, terminal output, docs, a web page, a rule or an earlier chat. Paste or drop images.

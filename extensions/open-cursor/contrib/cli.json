@@ -5,12 +5,18 @@
 			"openCursor.cli.enabled": {
 				"type": "boolean",
 				"default": true,
-				"markdownDescription": "Offer installed agent CLIs (Claude Code, Codex, Grok, Gemini CLI, OpenCode) in the model picker. They run on your own subscription."
+				"markdownDescription": "Offer installed agent CLIs (Claude Code, Codex, Grok, Antigravity, OpenCode) in the model picker. They run on your own subscription."
+			},
+			"openCursor.cli.hidden": {
+				"type": "array",
+				"items": { "type": "string", "enum": ["claude-code", "codex", "grok", "gemini-cli", "opencode"] },
+				"default": [],
+				"markdownDescription": "Agent CLIs left out of the model picker and the start screen. `gemini-cli` is Antigravity."
 			},
 			"openCursor.cli.paths": {
 				"type": "object",
 				"default": {},
-				"markdownDescription": "Explicit binary paths when detection fails, e.g. `{ \"claude-code\": \"~/.local/bin/claude\", \"codex\": \"/opt/homebrew/bin/codex\", \"grok\": \"~/.local/bin/grok\", \"gemini-cli\": \"/opt/homebrew/bin/gemini\", \"opencode\": \"~/.opencode/bin/opencode\" }`.",
+				"markdownDescription": "Explicit binary paths when detection fails, e.g. `{ \"claude-code\": \"~/.local/bin/claude\", \"codex\": \"/opt/homebrew/bin/codex\", \"grok\": \"~/.local/bin/grok\", \"gemini-cli\": \"~/.local/bin/agy\", \"opencode\": \"~/.opencode/bin/opencode\" }`.",
 				"properties": {
 					"claude-code": { "type": "string" },
 					"codex": { "type": "string" },
@@ -42,7 +48,7 @@
 				"type": "array",
 				"items": { "type": "string" },
 				"default": [],
-				"markdownDescription": "Extra command line arguments appended to every `gemini` run."
+				"markdownDescription": "Extra command line arguments appended to every `agy` run (or `gemini`, when that is the one installed)."
 			},
 			"openCursor.cli.opencode.extraArgs": {
 				"type": "array",

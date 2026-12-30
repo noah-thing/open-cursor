@@ -146,6 +146,7 @@ input[type='number'].st-input { -moz-appearance: textfield; }
 .st-howto { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .st-code { display: block; padding: 6px 10px; border-radius: 7px; background: var(--oc-ink-8); font-family: var(--oc-mono); font-size: 12px; user-select: all; }
 .st-cli .st-provider-head { gap: 9px; }
+.st-cli .st-provider-head .st-row-control { justify-content: flex-end; }
 
 .st-slash { font-family: var(--oc-mono); font-size: 12.5px; background: none; padding: 0; color: var(--oc-fg); }
 .st-stat { font-size: 12px; color: var(--oc-fg-3); }

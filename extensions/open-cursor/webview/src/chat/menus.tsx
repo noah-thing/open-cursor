@@ -237,7 +237,7 @@ export function EffortMenu({ effort, model }: { readonly effort: Effort; readonl
 	);
 }
 
-const AGENT_NAMES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', grok: 'Grok', 'gemini-cli': 'Gemini CLI', opencode: 'OpenCode' };
+const AGENT_NAMES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', grok: 'Grok', 'gemini-cli': 'Antigravity', opencode: 'OpenCode' };
 const LOCAL = new Set(['ollama', 'lmstudio']);
 
 function agentOf(m: ModelOption): string | undefined {
@@ -339,6 +339,7 @@ export function ModelMenu({ models, modelId, onSelect, onConnect }: {
 		close();
 	};
 	const onKey = (e: KeyboardEvent<HTMLInputElement>): void => {
+		if (e.nativeEvent.isComposing) { return; }
 		if (e.key === 'ArrowDown') { e.preventDefault(); byKey.current = true; setIndex(i => Math.min(rows.length - 1, i + 1)); }
 		else if (e.key === 'ArrowUp') { e.preventDefault(); byKey.current = true; setIndex(i => Math.max(0, i - 1)); }
 		else if (e.key === 'Enter') { e.preventDefault(); const r = rows[index]; if (r) { choose(r); } }

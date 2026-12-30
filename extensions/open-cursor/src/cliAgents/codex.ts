@@ -143,6 +143,9 @@ export class CodexParser {
 	}
 }
 
+/** The account cannot use the model: a list cached by another Codex, an old chat, or `model =` in config.toml. */
+export const MODEL_REFUSED = /model is not supported when using Codex|requires a newer version of Codex/i;
+
 export async function runCodex(o: RunOptions): Promise<RunResult> {
 	const args: string[] = ['exec'];
 	if (o.sessionId) {
@@ -213,6 +216,13 @@ export async function runCodex(o: RunOptions): Promise<RunResult> {
 	}
 	if (exit.spawnError) {
 		return { stopReason: 'error', error: `Could not start Codex: ${exit.spawnError}` };
+	}
+	if (parser.failure && MODEL_REFUSED.test(parser.failure) && !watch.produced()) {
+		if (o.model && o.model !== 'default') {
+			o.host.text(`_Codex cannot use ${o.model} with your account, so this answer comes from its default model._\n\n`);
+			return runCodex({ ...o, model: 'default' });
+		}
+		return { sessionId, stopReason: 'error', error: `${friendlyError('codex', parser.failure)}\n\nThis is the model Codex starts with. Pick another one in the model menu, or remove the \`model =\` line from \`~/.codex/config.toml\`.` };
 	}
 	if (parser.failure) {
 		return { sessionId, stopReason: 'error', error: friendlyError('codex', parser.failure) };

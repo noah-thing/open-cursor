@@ -96,14 +96,12 @@
 		},
 		{
 			"command": "openCursor.diff.acceptFile",
-			"key": "ctrl+enter",
-			"mac": "cmd+enter",
+			"key": "alt+shift+enter",
 			"when": "openCursor.diff.fileHasPending && editorTextFocus && !openCursor.inline.active"
 		},
 		{
 			"command": "openCursor.diff.rejectFile",
-			"key": "ctrl+backspace",
-			"mac": "cmd+backspace",
+			"key": "alt+shift+backspace",
 			"when": "openCursor.diff.fileHasPending && editorTextFocus && !openCursor.inline.active"
 		},
 		{

@@ -16,7 +16,7 @@ export function commandAllowed(command: string, allowlist: readonly string[], ro
 	return !needsApproval(cmd, { autoRun: 'allowlist', allowlist, denylist: [], roots });
 }
 
-/** OpenCode, Gemini CLI and Grok cannot pause to ask. In Allowlist every other command would just be
+/** OpenCode, Antigravity and Grok cannot pause to ask. In Allowlist every other command would just be
  *  refused, which leaves the agent unable to work, so for them Allowlist runs like Auto: anything except
  *  the careful commands (delete, install, go online), which stay refused. Ask keeps everything refused. */
 export function effectiveAutoRun(agent: CliAgentId, autoRun: AutoRun): AutoRun {

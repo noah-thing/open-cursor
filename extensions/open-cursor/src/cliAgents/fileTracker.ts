@@ -224,6 +224,11 @@ export class GitTracker {
 			} else {
 				const entry = entries.find(e => path.join(this.root, e.rel) === abs);
 				original = entry && (entry.xy === '??' || entry.xy[0] === 'A') ? undefined : await this.headContent(abs);
+				// git's output was decoded as UTF-8, which loses the characters of a file in another encoding
+				if (original?.includes('\uFFFD') && !current?.includes('\uFFFD')) {
+					this.skipped.add(abs);
+					continue;
+				}
 				this.originals.set(abs, original);
 			}
 			const seen = this.lastSeen.has(abs) ? this.lastSeen.get(abs) : original;

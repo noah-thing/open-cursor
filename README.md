@@ -38,7 +38,7 @@
 
 OpenCursor is a fork of [Code - OSS](https://github.com/microsoft/vscode) with an agent, Tab completion and inline editing built in. It is laid out the way Cursor is, so the habits carry over: Cmd+K edits in place, Cmd+L sends your selection to the agent, Tab finishes the line. Your VS Code extensions, themes and settings work as they always did.
 
-What sets it apart is who you pay. Point it at an API key, a model running on your machine, or the Claude Code, Codex, Grok or Gemini CLI you are already signed in to. Requests go straight from your computer to that provider.
+What sets it apart is who you pay. Point it at an API key, a model running on your machine, or the Claude Code, Codex, Grok or Antigravity CLI you are already signed in to. Requests go straight from your computer to that provider.
 
 ## Quick setup
 
@@ -115,7 +115,7 @@ Builds are not signed yet, so the first launch of a downloaded file needs one ex
 | Source | Examples |
 |---|---|
 | Free | OpenCode's free models with no account, installed in one click; free keys from OpenRouter, Groq, Google Gemini, NVIDIA, Z.ai, Mistral and SambaNova |
-| Subscription | Claude Code, Codex CLI, Grok CLI, Gemini CLI |
+| Subscription | Claude Code, Codex CLI, Grok CLI, Google Antigravity CLI |
 | Local | Ollama, LM Studio or any OpenAI compatible server, on this computer or another on your network. **Run a Model on This Computer** checks your memory and graphics card, lists the models that fit and installs Ollama plus the model in one click |
 | API key | Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek, xAI, Mistral, Groq, NVIDIA, Z.ai, SambaNova |
 
@@ -144,8 +144,9 @@ The Status line under Indexing tells you why nothing is indexed, for example whe
 You need Node 24 (see `.nvmrc`) and the usual [VS Code build prerequisites](https://github.com/microsoft/vscode/wiki/How-to-Contribute#prerequisites).
 
 ```sh
-npm ci
-npm run compile
+npm install -g "$(node -p "require('./package.json').packageManager.split('+')[0]")"
+pnpm install
+pnpm run gulp compile
 ./scripts/code.sh
 ```
 
@@ -156,6 +157,8 @@ cd extensions/open-cursor
 npm ci
 node .esbuild.mts --watch
 ```
+
+`npm test` there runs its unit tests, and `npm run typecheck` checks the types.
 
 Package a macOS build with `./scripts/open-cursor/package-mac.sh arm64`. End to end scenarios that drive a real window live in `scripts/open-cursor/scenarios`; `./scripts/open-cursor/test-all.sh` runs them all.
 
@@ -171,7 +174,7 @@ OpenCursor's own code is small and sits beside the upstream tree.
 extensions/open-cursor/               the AI extension
   src/agent/                          chat, agent loop, modes, tools
   src/providers/                      model providers
-  src/cliAgents/                      Claude Code, Codex, Grok, Gemini and OpenCode adapters
+  src/cliAgents/                      Claude Code, Codex, Grok, Antigravity and OpenCode adapters
   src/help/                           Help mode: manual, instant answers, in app links
   src/tab/  src/inline/               Tab and Cmd+K
   src/edits/                          review and checkpoints
@@ -191,7 +194,7 @@ There is no account and no server between you and your models: requests go from 
 
 ## Contributing
 
-Issues and pull requests are welcome. Run `npm run typecheck` in `extensions/open-cursor` before opening one, and keep changes to upstream VS Code files small so newer Code - OSS releases merge cleanly.
+Issues and pull requests are welcome. Run `npm run typecheck` and `npm test` in `extensions/open-cursor` before opening one. New VS Code releases are merged automatically, so keep changes to upstream files small; [ARCHITECTURE.md](docs/open-cursor/ARCHITECTURE.md) explains how.
 
 ## License
 

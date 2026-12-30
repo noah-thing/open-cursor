@@ -9,11 +9,14 @@ import * as os from 'os';
 import * as path from 'path';
 import type { CliAgentInfo } from '../services';
 import type { CliAgentId } from './types';
+import { isAntigravity } from '../shared/cliHints';
+import { parseAntigravityModels } from './antigravity';
 import { fallbackOpenCodeModels, listOpenCodeModels } from './opencodeSetup';
 import { COMMON_BIN_DIRS, defaultShell, executableNames, exists, parseJson, rec, runQuick, withPath } from './util';
 
-export const BINARY_NAME: Record<CliAgentId, string> = { 'claude-code': 'claude', codex: 'codex', grok: 'grok', 'gemini-cli': 'gemini', opencode: 'opencode' };
-export const AGENT_LABEL: Record<CliAgentId, string> = { 'claude-code': 'Claude Code', codex: 'Codex', grok: 'Grok', 'gemini-cli': 'Gemini CLI', opencode: 'OpenCode' };
+/** In order of preference. Antigravity took over from Gemini CLI, which only still works with an API key. */
+export const BINARY_NAMES: Record<CliAgentId, readonly string[]> = { 'claude-code': ['claude'], codex: ['codex'], grok: ['grok'], 'gemini-cli': ['agy', 'gemini'], opencode: ['opencode'] };
+export const AGENT_LABEL: Record<CliAgentId, string> = { 'claude-code': 'Claude Code', codex: 'Codex', grok: 'Grok', 'gemini-cli': 'Antigravity', opencode: 'OpenCode' };
 export const AGENT_IDS: CliAgentId[] = ['claude-code', 'codex', 'grok', 'gemini-cli', 'opencode'];
 
 export interface DetectConfig {
@@ -23,7 +26,8 @@ export interface DetectConfig {
 
 interface ShellInfo {
 	readonly path: string[];
-	readonly found: Partial<Record<CliAgentId, string>>;
+	/** Full path by binary name. */
+	readonly found: Readonly<Record<string, string>>;
 }
 
 let shellInfoPromise: Promise<ShellInfo> | undefined;
@@ -33,12 +37,13 @@ export function loginShellInfo(): Promise<ShellInfo> {
 	if (!shellInfoPromise) {
 		let failed = false;
 		const p = (async (): Promise<ShellInfo> => {
-			const info: { path: string[]; found: Partial<Record<CliAgentId, string>> } = { path: [], found: {} };
+			const info: { path: string[]; found: Record<string, string> } = { path: [], found: {} };
+			const names = AGENT_IDS.flatMap(id => BINARY_NAMES[id]);
 			if (process.platform === 'win32') {
 				return info;
 			}
 			const shell = defaultShell();
-			const script = `printf '__OC_PATH__%s\\n' "$PATH"; command -v ${AGENT_IDS.map(id => BINARY_NAME[id]).join(' ')}`;
+			const script = `printf '__OC_PATH__%s\\n' "$PATH"; command -v ${names.join(' ')}`;
 			// on a timeout keep whatever arrived, but do not remember it
 			const r = await runQuick(shell, ['-ilc', script], { timeoutMs: 4000, keepPartial: true, env: { ...process.env, TERM: process.env.TERM ?? 'dumb' } });
 			if (!r || r.timedOut) {
@@ -54,10 +59,8 @@ export function loginShellInfo(): Promise<ShellInfo> {
 					info.path = line.slice(i + '__OC_PATH__'.length).split(path.delimiter).filter(Boolean);
 				} else if (line.startsWith('/')) {
 					const base = path.basename(line);
-					for (const id of AGENT_IDS) {
-						if (BINARY_NAME[id] === base && !info.found[id]) {
-							info.found[id] = line.trim();
-						}
+					if (names.includes(base) && !info.found[base]) {
+						info.found[base] = line.trim();
 					}
 				}
 			}
@@ -93,19 +96,21 @@ export async function resolveBinary(id: CliAgentId, cfg: DetectConfig): Promise<
 		}
 	}
 	const sh = await loginShellInfo();
-	const fromShell = sh.found[id];
-	if (fromShell && exists(fromShell)) {
-		return fromShell;
-	}
 	const dirs = [...COMMON_BIN_DIRS(), ...sh.path, ...(process.env.PATH ?? '').split(path.delimiter).map(unquote)];
-	for (const d of dirs) {
-		if (!d) {
-			continue;
+	for (const binary of BINARY_NAMES[id]) {
+		const fromShell = sh.found[binary];
+		if (fromShell && exists(fromShell)) {
+			return fromShell;
 		}
-		for (const name of executableNames(BINARY_NAME[id])) {
-			const p = path.join(d, name);
-			if (exists(p)) {
-				return p;
+		for (const d of dirs) {
+			if (!d) {
+				continue;
+			}
+			for (const name of executableNames(binary)) {
+				const p = path.join(d, name);
+				if (exists(p)) {
+					return p;
+				}
 			}
 		}
 	}
@@ -273,11 +278,7 @@ export function modelsFor(id: CliAgentId): { id: string; label: string }[] {
 			return [{ id: 'default', label: 'Default' }, ...(found.length ? found : [{ id: 'grok-4.7', label: '4.7' }])];
 		}
 		case 'gemini-cli':
-			return [
-				{ id: 'default', label: 'Default' },
-				{ id: 'pro', label: 'Pro' },
-				{ id: 'flash', label: 'Flash' },
-			];
+			return [{ id: 'default', label: 'Default' }];
 		case 'opencode':
 			return fallbackOpenCodeModels();
 	}
@@ -297,6 +298,17 @@ export async function detectAgent(id: CliAgentId, cfg: DetectConfig): Promise<Cl
 		const [st, gver] = await Promise.all([grokStatus(binary, env), runQuick(binary, ['--version'], { env, timeoutMs: 6000 })]);
 		const models = st.models.length ? [{ id: 'default', label: 'Default' }, ...st.models] : base.models;
 		return { ...base, models, binaryPath: binary, version: gver ? parseVersion(gver.stdout + ' ' + gver.stderr) : undefined, loggedIn: st.loggedIn };
+	}
+	if (id === 'gemini-cli') {
+		const ver = runQuick(binary, ['--version'], { env, timeoutMs: 6000 }).then(r => (r ? parseVersion(r.stdout + ' ' + r.stderr) : undefined));
+		if (!isAntigravity(binary)) {
+			const models = [...base.models, { id: 'pro', label: 'Pro' }, { id: 'flash', label: 'Flash' }];
+			return { ...base, label: 'Gemini CLI', models, binaryPath: binary, version: await ver, loggedIn: await checkLogin(id, binary, env) };
+		}
+		const list = await runQuick(binary, ['models'], { env, timeoutMs: 15_000 });
+		const found = parseAntigravityModels(list?.stdout ?? '');
+		const signedOut = !!list && /sign in|log ?in|authentication required/i.test(list.stdout + '\n' + list.stderr);
+		return { ...base, models: [...base.models, ...found], binaryPath: binary, version: await ver, loggedIn: found.length ? true : signedOut ? false : undefined };
 	}
 	if (id === 'opencode') {
 		// a cold Windows exe can take longer than 6 s the first time; one longer retry beats guessing the major version

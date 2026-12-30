@@ -5,7 +5,7 @@ import { assert, done, test } from '../../agent/test/harness';
 import { claudeSettingsAuth } from '../detect';
 import { diffStat, FsTracker, matchEol, setMaxFilesForTest } from '../fileTracker';
 import { cmdQuote, friendlyError, isStaleSessionError, samePath, shimTarget } from '../util';
-import { cliHint, installCommand } from '../../shared/cliHints';
+import { cliHint, installCommand, isAntigravity } from '../../shared/cliHints';
 import { openCodeMajor } from '../opencodeSetup';
 
 test('shim: node script, native exe, and the node.exe in the IF EXIST line is not the target', () => {
@@ -167,3 +167,16 @@ test('claude sign in from settings, OpenCode version, OpenCode install hint', ()
 });
 
 void done('cli util');
+
+test('sessions Codex and Antigravity no longer have count as stale', () => {
+	assert.ok(isStaleSessionError('thread/resume failed: no rollout found for thread id 0199'));
+	assert.ok(isStaleSessionError('error: conversation "11111111-2222-3333-4444-555555555555" not found'));
+});
+
+test('Antigravity and the old Gemini CLI get their own names and sign in steps', () => {
+	assert.ok(isAntigravity('/Users/x/.local/bin/agy') && isAntigravity('C:\\Users\\x\\AppData\\Local\\agy\\bin\\agy.exe'));
+	assert.ok(!isAntigravity('/opt/homebrew/bin/gemini') && !isAntigravity(undefined));
+	assert.strictEqual(cliHint('gemini-cli').loginCommand, 'agy login');
+	assert.strictEqual(cliHint('gemini-cli', '/opt/homebrew/bin/gemini').loginCommand, 'gemini');
+	assert.match(friendlyError('gemini-cli', "Error: authentication required. Run 'agy login' or 'agy' to log in, then retry.", 'Antigravity'), /^Antigravity is not signed in\. Run `agy login`/);
+});

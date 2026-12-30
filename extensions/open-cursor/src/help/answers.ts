@@ -37,7 +37,7 @@ const INTENTS: readonly Intent[] = [
 	{
 		id: 'subscription',
 		all: [/\b(subscriptions?|chatgpt|claude code|codex|claude (pro|max)|plus plan|pro plan|gemini cli|grok cli|my plan)\b/],
-		text: 'Yes. OpenCursor runs the AI coding tool from the plan you already pay for (Claude Code, Codex, Grok or Gemini CLI), so the work counts against that plan and no API key is needed. In **Settings > Subscriptions**, each one you have installed shows up; sign in to it once and its models appear in the model menu. A new chat\'s start screen has the same list under **Subscriptions**, with Install and Sign in buttons.',
+		text: 'Yes. OpenCursor runs the AI coding tool from the plan you already pay for (Claude Code, Codex, Grok or Antigravity), so the work counts against that plan and no API key is needed. In **Settings > Subscriptions**, each one you have installed shows up; sign in to it once and its models appear in the model menu. A new chat\'s start screen has the same list under **Subscriptions**, with Install and Sign in buttons.',
 		open: { target: 'settings', arg: 'subscriptions' },
 	},
 	{
@@ -68,7 +68,7 @@ const INTENTS: readonly Intent[] = [
 	{
 		id: 'undo',
 		all: [/\b(undo|revert|reject|roll ?back|restore|take back|discard|checkpoints?)\b/],
-		text: 'The agent\'s edits stay pending until you keep them. Use **Undo all** in the review bar above the chat box, or undo one file with **Cmd+Backspace** and one change with **Cmd+N** while the cursor is in it. To go back further, hover a message you sent and choose **Restore**: every message is a checkpoint, and restoring puts your files back to that moment.',
+		text: 'The agent\'s edits stay pending until you keep them. Use **Undo all** in the review bar above the chat box, or undo one file with **Option+Shift+Backspace** and one change with **Cmd+N** while the cursor is in it. To go back further, hover a message you sent and choose **Restore**: every message is a checkpoint, and restoring puts your files back to that moment.',
 	},
 	{
 		id: 'icon-theme',

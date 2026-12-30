@@ -41,6 +41,28 @@ export function ContextPill({ item, onRemove, suggested, onClick }: {
 	);
 }
 
+/** What went with a sent message: pictures large enough to recognise (a click opens them full width), the rest as pills. */
+export function SentContext({ items }: { readonly items: readonly ContextItem[] }): ReactElement | null {
+	const [open, setOpen] = useState<string>();
+	if (!items.length) { return null; }
+	const images = items.filter(c => c.kind === 'image' && c.content?.startsWith('data:'));
+	const rest = items.filter(c => !images.includes(c));
+	return (
+		<>
+			{rest.length ? <div className="oc-pills">{rest.map(c => <ContextPill key={c.id} item={c} />)}</div> : null}
+			{images.length ? (
+				<div className="oc-shots">
+					{images.map(c => (
+						<button key={c.id} type="button" className={'oc-shot' + (open === c.id ? ' is-open' : '')} title={c.label} aria-expanded={open === c.id} onClick={() => setOpen(open === c.id ? undefined : c.id)}>
+							<img src={c.content} alt={c.label} />
+						</button>
+					))}
+				</div>
+			) : null}
+		</>
+	);
+}
+
 function InlineCode({ text }: { readonly text: string }): ReactElement {
 	const bits = text.split(/(`[^`]+`)/g);
 	return (

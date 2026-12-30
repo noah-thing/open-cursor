@@ -8,7 +8,10 @@ import type { PendingFileEdit, ContextItem } from './shared/protocol';
 
 export interface IProviderRegistry {
 	readonly onDidChangeModels: vscode.Event<void>;
+	/** The models offered in the picker. */
 	getModels(): ModelInfo[];
+	/** Every known model, the hidden ones too. */
+	getAllModels(): ModelInfo[];
 	getModel(id: string): ModelInfo | undefined;
 	/** Falls back to the first model that has a key. */
 	getDefaultModel(purpose: 'chat' | 'inline' | 'tab'): ModelInfo | undefined;

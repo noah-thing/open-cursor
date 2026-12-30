@@ -2,7 +2,7 @@
 	"name": "open-cursor",
 	"displayName": "OpenCursor",
 	"description": "Agent, Tab, inline edit and chat for OpenCursor.",
-	"version": "0.1.10",
+	"version": "0.2.0",
 	"publisher": "open-cursor",
 	"license": "MIT",
 	"author": "Noah",
@@ -349,14 +349,12 @@
 			},
 			{
 				"command": "openCursor.diff.acceptFile",
-				"key": "ctrl+enter",
-				"mac": "cmd+enter",
+				"key": "alt+shift+enter",
 				"when": "openCursor.diff.fileHasPending && editorTextFocus && !openCursor.inline.active"
 			},
 			{
 				"command": "openCursor.diff.rejectFile",
-				"key": "ctrl+backspace",
-				"mac": "cmd+backspace",
+				"key": "alt+shift+backspace",
 				"when": "openCursor.diff.fileHasPending && editorTextFocus && !openCursor.inline.active"
 			},
 			{
@@ -706,13 +704,28 @@
 					"openCursor.cli.enabled": {
 						"type": "boolean",
 						"default": true,
-						"markdownDescription": "Offer installed agent CLIs (Claude Code, Codex, Grok, Gemini CLI, OpenCode) in the model picker. They run on your own subscription."
+						"markdownDescription": "Offer installed agent CLIs (Claude Code, Codex, Grok, Antigravity, OpenCode) in the model picker. They run on your own subscription."
+					},
+					"openCursor.cli.hidden": {
+						"type": "array",
+						"items": {
+							"type": "string",
+							"enum": [
+								"claude-code",
+								"codex",
+								"grok",
+								"gemini-cli",
+								"opencode"
+							]
+						},
+						"default": [],
+						"markdownDescription": "Agent CLIs left out of the model picker and the start screen. `gemini-cli` is Antigravity."
 					},
 					"openCursor.cli.paths": {
 						"type": "object",
 						"scope": "machine",
 						"default": {},
-						"markdownDescription": "Explicit binary paths when detection fails, e.g. `{ \"claude-code\": \"~/.local/bin/claude\", \"codex\": \"/opt/homebrew/bin/codex\", \"grok\": \"~/.local/bin/grok\", \"gemini-cli\": \"/opt/homebrew/bin/gemini\", \"opencode\": \"~/.opencode/bin/opencode\" }`.",
+						"markdownDescription": "Explicit binary paths when detection fails, e.g. `{ \"claude-code\": \"~/.local/bin/claude\", \"codex\": \"/opt/homebrew/bin/codex\", \"grok\": \"~/.local/bin/grok\", \"gemini-cli\": \"~/.local/bin/agy\", \"opencode\": \"~/.opencode/bin/opencode\" }`.",
 						"properties": {
 							"claude-code": {
 								"type": "string"
@@ -768,7 +781,7 @@
 							"type": "string"
 						},
 						"default": [],
-						"markdownDescription": "Extra command line arguments appended to every `gemini` run."
+						"markdownDescription": "Extra command line arguments appended to every `agy` run (or `gemini`, when that is the one installed)."
 					},
 					"openCursor.cli.opencode.extraArgs": {
 						"type": "array",
@@ -837,7 +850,15 @@
 							"type": "string"
 						},
 						"default": [],
-						"markdownDescription": "Model ids shown in the picker. Empty shows every available model."
+						"markdownDescription": "Show only these model ids in the picker. Empty shows every available model."
+					},
+					"openCursor.models.hidden": {
+						"type": "array",
+						"items": {
+							"type": "string"
+						},
+						"default": [],
+						"markdownDescription": "Model ids left out of the picker. The switches in OpenCursor Settings > Models write this list."
 					},
 					"openCursor.models.custom": {
 						"type": "array",
@@ -991,23 +1012,22 @@
 	"scripts": {
 		"build": "node .esbuild.mts",
 		"watch": "node .esbuild.mts --watch",
-		"typecheck": "tsc -p tsconfig.json --noEmit && tsc -p webview/tsconfig.json --noEmit"
-	},
-	"dependencies": {
-		"@modelcontextprotocol/sdk": "^1.32.2",
-		"diff": "^9.0.0",
-		"highlight.js": "^11.12.0",
-		"marked": "^15.0.12",
-		"minimatch": "^10.2.6",
-		"react": "^19.3.1",
-		"react-dom": "^19.3.1"
+		"typecheck": "tsc -p tsconfig.json --noEmit && tsc -p webview/tsconfig.json --noEmit",
+		"test": "node scripts/test.mjs"
 	},
 	"devDependencies": {
+		"@modelcontextprotocol/sdk": "^1.32.2",
 		"@types/diff": "^7.0.2",
 		"@types/node": "^22.20.5",
 		"@types/react": "^19.3.0",
 		"@types/react-dom": "^19.3.0",
+		"diff": "^9.0.0",
 		"esbuild": "^0.28.2",
+		"highlight.js": "^11.12.0",
+		"marked": "^15.0.12",
+		"minimatch": "^10.2.6",
+		"react": "^19.3.1",
+		"react-dom": "^19.3.1",
 		"typescript": "5.9"
 	}
 }

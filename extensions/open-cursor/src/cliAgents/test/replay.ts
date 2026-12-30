@@ -10,6 +10,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { ToolPart } from '../../shared/protocol';
 import { ApprovalBroker } from '../approvalBroker';
+import { AntigravityParser, parseAntigravityModels } from '../antigravity';
 import { ClaudeParser, claudeToolView } from '../claude';
 import { CodexParser, unwrapShell } from '../codex';
 import { parseStatusZ, diffStat } from '../fileTracker';
@@ -186,6 +187,40 @@ test('gemini: synthetic stream-json (schema from docs, CLI auth is broken on thi
 	);
 	assert.deepStrictEqual(rec.usage, [{ inputTokens: 1000, outputTokens: 200 }]);
 	assert.ok(p.sawResult && !p.failure);
+});
+
+test('antigravity: edit + shell fixture (real run)', async () => {
+	const { host, rec } = recorder();
+	const p = new AntigravityParser(CWD, host, { afterToolCall: async () => undefined });
+	for (const ev of lines('antigravity-edit-shell.jsonl')) {
+		await p.feed(ev);
+	}
+	assert.strictEqual(p.sessionId, 'c0000000-0000-4000-8000-000000000001');
+	assert.strictEqual(rec.text, 'All requested steps are complete.\n', 'the result does not repeat a streamed answer');
+	const tools = [...rec.finalTools.values()];
+	assert.deepStrictEqual(tools.map(t => `${t.status}:${t.title}`), ['done:Read a.txt', 'done:Edited a.txt', 'done:Wrote b.txt', 'done:Ran `cat a.txt`']);
+	assert.strictEqual(tools[3].output, 'hello world\n');
+	assert.deepStrictEqual(rec.usage, [{ inputTokens: 100_806, outputTokens: 844 }]);
+	assert.ok(p.sawResult && !p.failure);
+});
+
+test('antigravity: a refused command ends the turn as SUCCESS, so say what happened', async () => {
+	const { host, rec } = recorder();
+	const p = new AntigravityParser(CWD, host, { afterToolCall: async () => undefined });
+	for (const ev of lines('antigravity-denied.jsonl')) {
+		await p.feed(ev);
+	}
+	assert.strictEqual([...rec.finalTools.values()][0].status, 'error');
+	assert.match(p.failure ?? '', /not allowed to run `touch zz\.txt`/);
+	assert.match(p.failure ?? '', /Full access/);
+});
+
+test('antigravity: model list', () => {
+	assert.deepStrictEqual(parseAntigravityModels('Fetching available models...\ngemini-4-neon-high\tGemini Neon (High)\r\nclaude-opus-5-5-low\tClaude Opus 5.5 (Low)\n'), [
+		{ id: 'gemini-4-neon-high', label: 'Gemini Neon (High)' },
+		{ id: 'claude-opus-5-5-low', label: 'Claude Opus 5.5 (Low)' },
+	]);
+	assert.deepStrictEqual(parseAntigravityModels('Error: Please sign in to view available models.'), []);
 });
 
 test('grok: edit + shell fixture (real run): tools, ANSI stripped, usage, session', async () => {

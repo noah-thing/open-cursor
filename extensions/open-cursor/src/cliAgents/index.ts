@@ -1,6 +1,6 @@
 /*---------------------------------------------------------------------------------------------
  *  OpenCursor. MIT License.
- *  "Bring your own CLI subscription": runs Claude Code, Codex, Grok, Gemini CLI or OpenCode headless in the
+ *  "Bring your own CLI subscription": runs Claude Code, Codex, Grok, Antigravity (or Gemini CLI) and OpenCode headless in the
  *  workspace and translates their event streams into OpenCursor chat parts. Entry point for
  *  src/cliAgents. Everything except this file avoids vscode imports so it can be tested in plain node.
  *--------------------------------------------------------------------------------------------*/
@@ -10,6 +10,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import type { CliAgentInfo, CliTurnCallbacks, ICliAgents } from '../services';
+import { runAntigravity } from './antigravity';
 import { runClaude } from './claude';
 import { runCodex } from './codex';
 import { AGENT_IDS, cliEnv, detectAll, resetLoginShellCache, type DetectConfig } from './detect';
@@ -17,7 +18,7 @@ import { runGemini } from './gemini';
 import { runGrok } from './grok';
 import { runOpenCode } from './opencode';
 import { installOpenCodeCli, resetOpenCodeModelCache } from './opencodeSetup';
-import { cliHint, installCommand } from '../shared/cliHints';
+import { cliHint, installCommand, isAntigravity } from '../shared/cliHints';
 import type { CliAgentId, RunOptions, RunResult, TurnHost } from './types';
 import { effectiveAutoRun } from './policy';
 
@@ -61,7 +62,7 @@ export function createCliAgents(ctx: vscode.ExtensionContext): ICliAgents {
 	// Gemini CLI never sees OpenCursor's stored keys, so the Google key saved in Settings goes to it as GEMINI_API_KEY
 	const cliEnvWithKeys = async (binary: string | undefined, agent: CliAgentId): Promise<NodeJS.ProcessEnv> => {
 		const env = await cliEnv(binary);
-		if (agent === 'gemini-cli' && !env.GEMINI_API_KEY && !env.GOOGLE_API_KEY && !fs.existsSync(path.join(os.homedir(), '.gemini', 'oauth_creds.json'))) {
+		if (agent === 'gemini-cli' && !isAntigravity(binary) && !env.GEMINI_API_KEY && !env.GOOGLE_API_KEY && !fs.existsSync(path.join(os.homedir(), '.gemini', 'oauth_creds.json'))) {
 			try {
 				const key = (await ctx.secrets.get('openCursor.key.google'))?.trim();
 				if (key) {
@@ -196,7 +197,7 @@ export function createCliAgents(ctx: vscode.ExtensionContext): ICliAgents {
 					case 'grok':
 						return await runGrok(runOpts);
 					case 'gemini-cli':
-						return await runGemini(runOpts);
+						return await (isAntigravity(info.binaryPath) ? runAntigravity(runOpts) : runGemini(runOpts));
 					case 'opencode':
 						return await runOpenCode(runOpts);
 				}

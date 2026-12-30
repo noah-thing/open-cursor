@@ -240,7 +240,11 @@ function hostReducer(s: State, m: HostMessageExt): State {
 		}
 		case 'focusInput': {
 			let n: State = { ...s, view: 'chat', focusNonce: s.focusNonce + 1, focusText: m.text };
-			if (m.text !== undefined && s.activeId) { n = { ...n, drafts: { ...n.drafts, [s.activeId]: m.text } }; }
+			if (m.text !== undefined && s.activeId) {
+				const cur = s.drafts[s.activeId] ?? '';
+				const text = !cur.trim() ? m.text : cur.includes(m.text) ? cur : cur + '\n\n' + m.text;
+				n = { ...n, focusText: text, drafts: { ...n.drafts, [s.activeId]: text } };
+			}
 			return n;
 		}
 		case 'restoreDraft': {

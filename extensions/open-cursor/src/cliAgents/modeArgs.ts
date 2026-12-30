@@ -2,7 +2,7 @@
  *  OpenCursor. MIT License.
  *  How each chat mode maps onto the flags of the subscription CLIs. Pure (no vscode, no spawn)
  *  so the mapping is unit tested. Flags verified against claude 2.1.312, codex-cli 0.157.1,
- *  gemini 0.46.0, grok 1.0.70 (`<cli> --help`).
+ *  gemini 0.46.0, agy 1.6.5, grok 1.0.70 (`<cli> --help`).
  *
  *  Strongest equivalent per mode:
  *    ask / plan : the CLI's own read only permission mode AND, where it has one, an OS sandbox
@@ -93,6 +93,25 @@ export function geminiModeArgs(o: ModeOpts & Partial<Pick<RunOptions, 'commandAl
 	if (!readonly && (o.autoRun === 'allowlist' || o.autoRun === 'auto')) {
 		const allowed = (o.commandAllowlist ?? []).map(e => e.trim()).filter(e => commandAllowed(e, [e]));
 		if (allowed.length) { args.push('--allowed-tools', ...allowed.map(e => `run_shell_command(${e})`)); }
+	}
+	return args;
+}
+
+/**
+ * Mode and permission rules for Antigravity (`agy`). `--settings` lasts for this run and is never saved.
+ * No effort flag: every model it lists already names its level.
+ */
+export function antigravityModeArgs(o: ModeOpts & Partial<Pick<RunOptions, 'commandAllowlist'>>, readDir?: string): string[] {
+	const readonly = MODE_READONLY(o.mode);
+	const args = ['--mode', readonly ? 'plan' : 'accept-edits'];
+	if (!readonly && o.autoRun === 'always') {
+		args.push('--dangerously-skip-permissions');
+	} else {
+		const allow = readDir ? [`read_file(${readDir})`] : [];
+		if (!readonly && (o.autoRun === 'allowlist' || o.autoRun === 'auto')) {
+			allow.push(...(o.commandAllowlist ?? []).map(e => e.trim()).filter(e => commandAllowed(e, [e])).map(e => `command(${e})`));
+		}
+		args.push('--settings', JSON.stringify({ permissions: { allow } }));
 	}
 	return args;
 }

@@ -96,12 +96,12 @@ export const MODE_META: Record<ChatMode, { label: string; icon: IconName; hint: 
 export const MODE_ORDER: ChatMode[] = ['agent', 'plan', 'debug', 'ask'];
 
 export const KIND_ICON: Record<ContextKind, IconName> = {
-	file: 'file', folder: 'folder', code: 'code', selection: 'code', terminal: 'terminal', git: 'git', web: 'globe',
+	file: 'file', folder: 'folder', code: 'code', selection: 'code', terminal: 'terminal', git: 'git', web: 'globe', page: 'globe',
 	docs: 'book', rule: 'rule', chat: 'chat', lints: 'warning', image: 'image',
 };
 
 export const KIND_LABEL: Record<ContextKind, string> = {
-	file: 'Files', folder: 'Folders', code: 'Code', selection: 'Selection', terminal: 'Terminal', git: 'Git', web: 'Web',
+	file: 'Files', folder: 'Folders', code: 'Code', selection: 'Selection', terminal: 'Terminal', git: 'Git', web: 'Web', page: 'Page',
 	docs: 'Docs', rule: 'Rules', chat: 'Past chats', lints: 'Lints', image: 'Images',
 };
 

@@ -196,6 +196,10 @@ export function Models({ state, verify, set, send }: SectionProps): ReactElement
 		{ value: '', label: 'Automatic', group: '' },
 		...enabledModels.map(m => ({ value: m.id, label: m.label, group: providerName(state, m.provider) })),
 	], [enabledModels, state]);
+	const chatOptions = useMemo(() => [
+		...options,
+		...(c['cli.enabled'] ? state.cli.filter(a => a.installed && !c['cli.hidden'].includes(a.id)) : []).flatMap(a => a.models.map(m => ({ value: m.id, label: `${a.label}: ${m.label}`, group: a.label }))),
+	], [options, state.cli, c]);
 	const tabOptions = useMemo(() => [
 		{ value: '', label: 'Automatic', group: '' },
 		...enabledModels.filter(m => m.supportsFim).map(m => ({ value: m.id, label: m.label + ' (FIM)', group: providerName(state, m.provider) })),
@@ -218,7 +222,7 @@ export function Models({ state, verify, set, send }: SectionProps): ReactElement
 	return (
 		<Page title="Models" lead="Bring your own keys, local servers, or the agent CLIs you already pay for. Keys live in your system keychain and never leave this machine except to call the provider.">
 			<Group title="Defaults">
-				<Row label="Chat and agent" desc="Used for new chats."><Select label="Default chat model" width={260} value={c['models.default']} onChange={v => set('models.default', v)} options={options} /></Row>
+				<Row label="Chat and agent" desc="Used for new chats. Automatic starts with the model you picked last."><Select label="Default chat model" width={260} value={c['models.default']} onChange={v => set('models.default', v)} options={chatOptions} /></Row>
 				<Row label={'Inline edit (' + MOD + 'K)'} desc="Pick a fast model."><Select label="Inline edit model" width={260} value={c['models.inline']} onChange={v => set('models.inline', v)} options={options} /></Row>
 				<Row label="Tab completion" desc="Fill-in-the-middle models work best."><Select label="Tab model" width={260} value={c['models.tab']} onChange={v => set('models.tab', v)} options={tabOptions} /></Row>
 			</Group>
@@ -280,6 +284,7 @@ export function Models({ state, verify, set, send }: SectionProps): ReactElement
 
 export function Subscriptions({ state, set, send }: SectionProps): ReactElement {
 	const on = state.config['cli.enabled'];
+	const hidden = state.config['cli.hidden'];
 	return (
 		<Page title="Subscriptions" lead="Run an agent CLI you already pay for as the backend of a chat. OpenCursor keeps the editing, review and checkpoints; the CLI does the thinking and tool use.">
 			<Group>
@@ -298,6 +303,7 @@ export function Subscriptions({ state, set, send }: SectionProps): ReactElement 
 							{a.installed ? (
 								<span className={'st-pill' + (a.loggedIn ? ' is-ok' : a.loggedIn === false ? ' is-warn' : '')}>{a.loggedIn ? 'Signed in' : a.loggedIn === false ? 'Not signed in' : 'Sign-in unknown'}</span>
 							) : <span className="st-pill">Not found</span>}
+							{a.installed ? <div className="st-row-control"><Toggle label={'Show ' + a.label + ' in the model picker'} checked={!hidden.includes(a.id)} onChange={v => set('cli.hidden', v ? hidden.filter(x => x !== a.id) : [...hidden, a.id])} /></div> : null}
 						</div>
 						{a.installed ? (
 							<div className="st-row-desc">{a.binaryPath}{a.loggedIn === false ? <><br />{a.loginHint}</> : null}</div>

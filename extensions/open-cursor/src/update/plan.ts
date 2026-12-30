@@ -288,11 +288,23 @@ export function windowsPsScript(o: { readonly setup: string; readonly exe: strin
 		"$ErrorActionPreference = 'Continue'",
 		psStarted(o.log),
 		...psWait(o.exe),
+		// a second window has its own copy of this script: only one runs the setup, the other waits for it and then
+		// reopens the app if that is what its user chose. A lock older than 10 minutes was left by a crash.
+		"$lock = Join-Path $env:TEMP 'opencursor-setup.lock'",
+		"$other = Get-Item -LiteralPath $lock -ErrorAction SilentlyContinue",
+		'if ($other -and ((Get-Date) - $other.CreationTime).TotalMinutes -gt 10) { Remove-Item -LiteralPath $lock -Force -ErrorAction SilentlyContinue }',
+		"$mine = $false; try { New-Item -ItemType Directory -Path $env:TEMP -Name 'opencursor-setup.lock' -ErrorAction Stop | Out-Null; $mine = $true } catch {}",
+		'if (-not $mine -and (Test-Path -LiteralPath $lock)) {',
+		'	for ($i = 0; $i -lt 600 -and (Test-Path -LiteralPath $lock); $i++) { Start-Sleep -Seconds 1 }',
+		`	if (Test-Path -LiteralPath ${psq(o.relaunchFlag)}) { Start-Process -FilePath ${psq(o.exe)} }`,
+		'	exit 0',
+		'}',
 		// Start-Process joins the arguments with spaces, so the log path carries its own quotes
 		`$p = Start-Process -FilePath ${psq(o.setup)} -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=!runcode', ${psq(`/LOG="${o.log.replace(/"/g, '')}"`)} -Wait -PassThru`,
 		// no process or no exit code means the setup did not run: count it as a failure
 		'$rc = if ($p -and $null -ne $p.ExitCode) { [int]$p.ExitCode } else { 1 }',
 		`if ($rc -eq 0) { Remove-Item -LiteralPath ${psq(o.download ?? o.setup)} -Force -ErrorAction SilentlyContinue }`,
+		'if ($mine) { Remove-Item -LiteralPath $lock -Force -ErrorAction SilentlyContinue }',
 		// reopen either way: after a failed setup the old copy is still there
 		`if (Test-Path -LiteralPath ${psq(o.relaunchFlag)}) { Start-Process -FilePath ${psq(o.exe)} }`,
 		'exit $rc',

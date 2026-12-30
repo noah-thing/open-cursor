@@ -116,6 +116,7 @@ function HistoryItem({ chat, active, onPick }: { readonly chat: ChatSummary; rea
 		setRenaming(false);
 	};
 	const onKey = (e: KeyboardEvent<HTMLInputElement>): void => {
+		if (e.nativeEvent.isComposing) { return; }
 		if (e.key === 'Enter') { commit(); }
 		else if (e.key === 'Escape') { e.preventDefault(); setTitle(chat.title); setRenaming(false); }
 	};

@@ -26,7 +26,7 @@ export interface IssueFacts {
 /** What kind of model a model id points at, without the id itself: `cli:claude-code/...` -> `Claude Code subscription`. */
 export function modelKind(modelId: string | undefined): string | undefined {
 	if (!modelId) { return undefined; }
-	const cli: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', grok: 'Grok', 'gemini-cli': 'Gemini CLI', opencode: 'OpenCode' };
+	const cli: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', grok: 'Grok', 'gemini-cli': 'Antigravity', opencode: 'OpenCode' };
 	if (modelId.startsWith('cli:')) {
 		const agent = modelId.slice(4).split('/')[0];
 		return `${cli[agent] ?? agent} subscription`;

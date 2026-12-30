@@ -23,7 +23,7 @@ import { CAREFUL } from '../agent/approval';
 import { openCodeVariant } from '../agent/effort';
 import { TurnTracker } from './tracking';
 import { MODE_READONLY, type RunOptions, type RunResult, type TurnHost } from './types';
-import { arr, displayPath, friendlyError, num, oneLine, parseJson, rec, resolveInCwd, silentFailure, spawnCli, str, truncate, watchOutput } from './util';
+import { arr, displayPath, friendlyError, num, oneLine, parseJson, rec, resolveInCwd, runQuick, silentFailure, spawnCli, str, truncate, watchOutput } from './util';
 
 const EDIT_TOOLS = new Set(['edit', 'write', 'patch', 'apply_patch']);
 const READ_ONLY_TOOLS = ['read', 'glob', 'grep', 'list', 'webfetch', 'websearch'];
@@ -312,6 +312,8 @@ export function openCodeDbPath(env: NodeJS.ProcessEnv, home = os.homedir()): str
 
 /** OpenCode refuses to start on a database that has tables but no session table. */
 export const BROKEN_DB = /database is not empty and has no session table/i;
+/** What OpenCode 2 says when its own server stops during start, whatever the reason was. */
+const NOT_READY = /exited before reporting readiness/i;
 
 /** Renames a damaged OpenCode database (and its -wal and -shm files) aside, so OpenCode starts a fresh one. Nothing is deleted. */
 export function setAsideOpenCodeDb(db: string, stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')): string | undefined {
@@ -347,6 +349,8 @@ export async function runOpenCode(o: RunOptions, repaired = false): Promise<RunR
 	const tracker = await TurnTracker.create(o.cwd, o.env, watch.host);
 	const parser = new OpenCodeParser(o.cwd, watch.host, tracker);
 	let queue: Promise<void> = Promise.resolve();
+	// some failures are printed as plain text on stdout, with nothing on stderr
+	const plain: string[] = [];
 	const proc = spawnCli(o.binary, args, {
 		cwd: o.cwd,
 		env,
@@ -358,6 +362,11 @@ export async function runOpenCode(o: RunOptions, repaired = false): Promise<RunR
 			const ev = parseJson(line);
 			if (ev) {
 				queue = queue.then(() => parser.feed(ev)).catch(() => undefined);
+			} else {
+				plain.push(line);
+				if (plain.length > 20) {
+					plain.shift();
+				}
 			}
 		},
 	});
@@ -379,13 +388,18 @@ export async function runOpenCode(o: RunOptions, repaired = false): Promise<RunR
 	}
 	parser.finish();
 	// a model without that thinking level fails before doing anything: run once more at its default level
-	const failedEarly = parser.failure ?? (exit.code !== 0 ? proc.stderr() : '');
-	if (o.model && failedEarly && !watch.produced() && openCodeVariantFor(o) && VARIANT_ERROR.test(failedEarly)) {
+	let failed = parser.failure ?? (exit.code !== 0 ? proc.stderr().trim() || plain.join('\n') : '');
+	if (o.model && failed && !watch.produced() && openCodeVariantFor(o) && VARIANT_ERROR.test(failed)) {
 		NO_VARIANT.add(o.model);
 		return runOpenCode(o, repaired);
 	}
 	// A damaged database stops OpenCode on every run. Set it aside once and run again on a fresh one.
-	const failed = parser.failure ?? (exit.code !== 0 ? proc.stderr() : '');
+	if (!repaired && NOT_READY.test(failed)) {
+		// OpenCode 2 hides why its server stopped unless asked to print its logs
+		const probe = await runQuick(o.binary, ['models', '--standalone'], { env: { ...env, OPENCODE_PRINT_LOGS: '1' }, timeoutMs: 20_000, keepPartial: true });
+		const reason = probe && BROKEN_DB.exec(probe.stderr + '\n' + probe.stdout);
+		failed = reason ? reason[0] : failed;
+	}
 	if (!repaired && failed && BROKEN_DB.test(failed)) {
 		const db = openCodeDbPath(o.env);
 		let aside: string | undefined;
@@ -394,12 +408,13 @@ export async function runOpenCode(o: RunOptions, repaired = false): Promise<RunR
 			o.host.text(`_OpenCode's own database was damaged, so OpenCursor renamed it to \`${path.basename(aside)}\` and OpenCode started a fresh one. Your OpenCursor chats are not affected._\n\n`);
 			return runOpenCode({ ...o, sessionId: undefined }, true);
 		}
+		return { sessionId: sid, stopReason: 'error', error: `OpenCode's own database is damaged and OpenCursor could not move it out of the way${db ? `. Quit every OpenCode window, rename \`${db}\`, then send your message again` : ''}.` };
 	}
 	if (parser.failure) {
 		return { sessionId: sid, stopReason: 'error', error: friendlyError('opencode', parser.failure) };
 	}
 	if (exit.code !== 0) {
-		return { sessionId: sid, stopReason: 'error', error: friendlyError('opencode', proc.stderr() || `opencode exited with code ${exit.code}`) };
+		return { sessionId: sid, stopReason: 'error', error: friendlyError('opencode', failed || `opencode exited with code ${exit.code}`) };
 	}
 	if (parser.denied.length) {
 		o.host.text(

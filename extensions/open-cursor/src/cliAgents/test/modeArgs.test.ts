@@ -1,7 +1,7 @@
 import { assert, done, test } from '../../agent/test/harness';
 import { cliModeGuidance } from '../../agent/prompts';
 import { DEBUG_MARKER } from '../../agent/modes';
-import { claudeModeArgs, cliPromptPrefix, codexModeArgs, geminiModeArgs, CLAUDE_EDIT_TOOLS } from '../modeArgs';
+import { antigravityModeArgs, claudeModeArgs, cliPromptPrefix, codexModeArgs, geminiModeArgs, CLAUDE_EDIT_TOOLS } from '../modeArgs';
 import { grokPermissionArgs } from '../grok';
 import { VARIANT_ERROR, openCodeArgs, openCodeCommandNote, openCodeEnv, openCodePermission } from '../opencode';
 import type { AutoRun } from '../types';
@@ -218,3 +218,19 @@ test('opencode: --auto only for agent/debug with auto-run always, only on OpenCo
 	const noted = openCodeCommandNote({ mode: 'agent', autoRun: 'allowlist', commandAllowlist: ['npm test', 'ls && rm -rf x'] });
 	assert.ok(noted.includes('npm test') && !noted.includes('rm -rf'));
 }
+
+test('antigravity: plan for read-only modes, Full access never asks, the allowlist becomes command rules', () => {
+	const rules = (a: string[]): string[] => (JSON.parse(after(a, '--settings') ?? '{}') as { permissions: { allow: string[] } }).permissions.allow;
+	for (const autoRun of RUNS) {
+		for (const mode of RO) {
+			const a = antigravityModeArgs({ mode, autoRun, commandAllowlist: ['git status'] });
+			assert.strictEqual(after(a, '--mode'), 'plan');
+			assert.ok(!a.includes('--dangerously-skip-permissions'));
+			assert.deepStrictEqual(rules(a), []);
+		}
+	}
+	const full = antigravityModeArgs({ mode: 'agent', autoRun: 'always' });
+	assert.deepStrictEqual(full, ['--mode', 'accept-edits', '--dangerously-skip-permissions']);
+	assert.deepStrictEqual(rules(antigravityModeArgs({ mode: 'agent', autoRun: 'auto', commandAllowlist: ['npm test', 'ls > x'] })), ['command(npm test)']);
+	assert.deepStrictEqual(rules(antigravityModeArgs({ mode: 'agent', autoRun: 'ask', commandAllowlist: ['npm test'] }, '/tmp/x')), ['read_file(/tmp/x)']);
+});
