@@ -34,7 +34,7 @@ function start(name: string, ctx = context(name)) {
 		/** Cmd+K on the 0-based lines from..to. */
 		inline: async (id: string, p: string, from: number, to: number, code: string) => {
 			answer = code;
-			await run('openCursor.inline.submit', { sessionId: id, uri: Uri.file(p).toString(), selection: { startLine: from, startCol: 0, endLine: to, endCol: 1 }, prompt: 'x' });
+			await run('openCursor.inline.submit', { sessionId: id, uri: Uri.file(p), selection: { startLine: from, startCol: 0, endLine: to, endCol: 1 }, prompt: 'x' });
 		},
 		type: async (p: string, from: string, to: string) => { const d = await doc(p); const i = d.getText().indexOf(from); d.edit(i, i + from.length, to); await wait(130); },
 		pending: (p: string) => edits.getHunks(uri(p)).map(h => h.removedLines.join('|')),

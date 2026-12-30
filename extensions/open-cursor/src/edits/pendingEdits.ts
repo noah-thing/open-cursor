@@ -617,13 +617,13 @@ export function createPendingEdits(ctx: vscode.ExtensionContext): IPendingEditsI
 				const sig = JSON.stringify([hunks, meta]);
 				if (sentToCore.get(s.key) !== sig) {
 					sentToCore.set(s.key, sig);
-					void vscode.commands.executeCommand('_openCursor.diff.set', s.key, hunks, meta);
+					void vscode.commands.executeCommand('_openCursor.diff.set', s.uri, hunks, meta);
 				}
 			});
 			for (const key of [...sentToCore.keys()]) {
 				if (!live.has(key) || sessions.get(key)?.deleted) {
 					sentToCore.delete(key);
-					void vscode.commands.executeCommand('_openCursor.diff.clear', key);
+					void vscode.commands.executeCommand('_openCursor.diff.clear', vscode.Uri.parse(key));
 				}
 			}
 		}

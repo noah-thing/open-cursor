@@ -1,6 +1,7 @@
 // Launches the dev build of OpenCursor under Playwright and runs a small scenario.
 // Usage: node scripts/open-cursor/drive.mjs <scenario.mjs> [workspace]
 // A scenario exports `default async ({ app, page, shot, sleep, keys }) => {}`.
+// OC_REMOTE=test+test opens the folder in a remote window: the extension then runs in a server, as it does in WSL.
 import { _electron as electron } from 'playwright-core';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -21,7 +22,7 @@ fs.mkdirSync(userData, { recursive: true });
 
 const app = await electron.launch({
 	executablePath: exe,
-	args: [...(packaged ? [] : [root]), '--skip-welcome', '--skip-release-notes', '--use-mock-keychain', '--disable-workspace-trust', `--user-data-dir=${userData}`, `--extensions-dir=${path.join(os.homedir(), '.oc-test/extensions')}`, workspace],
+	args: [...(packaged ? [] : [root]), '--skip-welcome', '--skip-release-notes', '--use-mock-keychain', '--disable-workspace-trust', `--user-data-dir=${userData}`, `--extensions-dir=${path.join(os.homedir(), '.oc-test/extensions')}`, ...(process.env.OC_REMOTE ? [`--remote=${process.env.OC_REMOTE}`] : []), workspace],
 	env: { ...process.env, ...(packaged ? {} : { VSCODE_DEV: '1', VSCODE_SKIP_PRELAUNCH: '1' }), ...(process.env.OC_ENV ? JSON.parse(process.env.OC_ENV) : {}) },
 	timeout: 60000,
 });

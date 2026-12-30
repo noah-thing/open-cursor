@@ -11,7 +11,7 @@ import { formatDiagnostics } from './diagnostics';
 import { fuzzyScore } from './fuzzy';
 import { htmlToText, stripAnsi } from './html';
 import { safeFetch } from './safeFetch';
-import { primaryRoot, toDisplayPath } from './paths';
+import { primaryRoot, toDisplayPath, uriFromWebview } from './paths';
 import type { RulesStore } from './rules';
 
 const MAX_READ_BYTES = 4 * 1024 * 1024;
@@ -268,7 +268,7 @@ export class Mentions {
 		switch (item.kind) {
 			case 'file': {
 				if (!item.uri) { return `[File ${item.label} has no path]`; }
-				const uri = vscode.Uri.parse(item.uri);
+				const uri = uriFromWebview(item.uri);
 				if (IMAGE_EXT.has(nodePath.extname(uri.path).toLowerCase())) {
 					return `[Image file: ${toDisplayPath(uri)}. Use read_file to view it.]`;
 				}
@@ -276,23 +276,23 @@ export class Mentions {
 			}
 			case 'code': {
 				if (item.uri) {
-					return this.fileText(vscode.Uri.parse(item.uri), item.range);
+					return this.fileText(uriFromWebview(item.uri), item.range);
 				}
 				return item.content ?? '';
 			}
 			case 'selection': {
-				const where = item.uri ? toDisplayPath(vscode.Uri.parse(item.uri)) : item.label;
+				const where = item.uri ? toDisplayPath(uriFromWebview(item.uri)) : item.label;
 				const range = item.range ? ` lines ${item.range.startLine}-${item.range.endLine}` : '';
 				return `Selection from ${where}${range}:\n\`\`\`${item.languageId ?? ''}\n${item.content ?? ''}\n\`\`\``;
 			}
-			case 'folder': return item.uri ? this.folderText(vscode.Uri.parse(item.uri)) : '';
+			case 'folder': return item.uri ? this.folderText(uriFromWebview(item.uri)) : '';
 			case 'terminal': {
 				const text = item.content ?? this.getTerminalOutput();
 				return text ? `Terminal output:\n\`\`\`\n${text}\n\`\`\`` : '[No terminal output captured yet]';
 			}
 			case 'git': return this.gitText(item);
 			case 'lints': {
-				const uris = item.uri ? [vscode.Uri.parse(item.uri)] : undefined;
+				const uris = item.uri ? [uriFromWebview(item.uri)] : undefined;
 				const r = formatDiagnostics({ uris });
 				return r.count ? `Current diagnostics (${r.count}):\n${r.text}` : 'No errors or warnings reported by the language servers.';
 			}

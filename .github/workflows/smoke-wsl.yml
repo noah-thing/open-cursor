@@ -1,0 +1,65 @@
+name: WSL check
+
+# Connects the Windows app to a fresh Ubuntu in WSL and uses the agent there.
+# release.yml calls it after a build; by hand it takes the build of an earlier "Release build" run.
+on:
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: Id of the "Release build" run to take the files from
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  wsl:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+          path: assets
+          run-id: ${{ inputs.run || github.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-x64
+          path: assets
+          run-id: ${{ inputs.run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Ubuntu in WSL 2
+        run: |
+          $base = 'https://cloud-images.ubuntu.com/wsl/releases/24.04/current'
+          $file = 'ubuntu-noble-wsl-amd64-24.04lts.rootfs.tar.gz'
+          curl.exe -fsSL --retry 3 -o rootfs.tar.gz "$base/$file"
+          $want = ((curl.exe -fsSL --retry 3 "$base/SHA256SUMS") | Select-String $file | Select-Object -First 1).ToString().Split(' ')[0]
+          if ((Get-FileHash rootfs.tar.gz -Algorithm SHA256).Hash -ne $want) { throw 'the Ubuntu image does not match its checksum' }
+          wsl.exe --import Ubuntu-24.04 "$env:RUNNER_TEMP\ubuntu" rootfs.tar.gz --version 2
+          if ($LASTEXITCODE) { throw 'wsl --import failed' }
+          wsl.exe -d Ubuntu-24.04 --exec uname -a
+      - name: Unpack the app
+        run: |
+          7z x (Get-ChildItem assets/*-windows-x64-portable.zip) -oapp | Select-Object -Last 3
+          npm install --no-save --no-audit --no-fund --prefix "$env:RUNNER_TEMP\pw" playwright-core@1.66.1
+      - name: Connect, edit, undo
+        env:
+          PLAYWRIGHT_DIR: ${{ runner.temp }}\pw
+        run: |
+          $exe = Get-ChildItem app -Recurse -Filter OpenCursor.exe | Select-Object -First 1
+          $server = Get-ChildItem assets/OpenCursor-server-linux-x64-*.tar.gz | Select-Object -First 1
+          node scripts/open-cursor/smoke-remote.mjs $exe.FullName Ubuntu-24.04 $server.FullName shots
+          if ($LASTEXITCODE) { throw 'the WSL window does not work' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: launch-wsl
+          path: shots
+          if-no-files-found: ignore

@@ -12,6 +12,12 @@ export function workspaceRoots(): vscode.Uri[] {
 	return (vscode.workspace.workspaceFolders ?? []).map(f => f.uri);
 }
 
+/** Reads a URI that came from a webview. In a WSL or SSH window the workbench calls the files `vscode-remote:`, while this code runs next to them. */
+export function uriFromWebview(text: string): vscode.Uri {
+	const uri = vscode.Uri.parse(text);
+	return uri.scheme === 'vscode-remote' && vscode.env.remoteName && fs.existsSync(uri.path) ? vscode.Uri.file(uri.path) : uri;
+}
+
 export function primaryRoot(): vscode.Uri | undefined {
 	return vscode.workspace.workspaceFolders?.[0]?.uri;
 }

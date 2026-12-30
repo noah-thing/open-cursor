@@ -25,6 +25,7 @@ const SNOOZE_KEY = 'openCursor.update.snoozed';
 const ENABLE_AUTO = 'Enable auto updates';
 const UPDATE_NOW = 'Update and restart';
 const DOWNLOAD = 'Download';
+const LOCAL_WINDOW = 'Open a local window';
 const RELEASES = 'https://github.com/noah-thing/open-cursor/releases';
 const RETRY_BASE_MS = 6 * 60 * 60 * 1000;
 const RETRY_MAX_MS = 48 * 60 * 60 * 1000;
@@ -111,6 +112,8 @@ function writable(dir: string): boolean {
 
 class Updater implements vscode.Disposable {
 	private readonly current: string;
+	/** In a WSL or SSH window this code runs on the other machine, where there is no app to update. */
+	private readonly elsewhere: boolean;
 	private timer: NodeJS.Timeout | undefined;
 	private busy = false;
 	private ready: Ready | undefined;
@@ -120,6 +123,7 @@ class Updater implements vscode.Disposable {
 
 	constructor(private readonly ctx: vscode.ExtensionContext) {
 		this.current = String(ctx.extension.packageJSON.version ?? '0.0.0');
+		this.elsewhere = ctx.extension.extensionKind === vscode.ExtensionKind.Workspace;
 		this.status.name = 'OpenCursor Update';
 		this.status.command = 'openCursor.update.restart';
 		this.timer = setTimeout(() => void this.check(false), FIRST_CHECK_MS);
@@ -183,9 +187,13 @@ class Updater implements vscode.Disposable {
 		if (!manual && snoozed && snoozed.version === release.version && Date.now() < snoozed.until) { return; }
 		// one click either way: Update and restart installs and reopens; Enable auto updates also does it for every later version
 		// at most three buttons, or the message source is cut off; the X dismisses. A copy that cannot update itself gets the download.
-		const actions = kind === 'unknown' ? [DOWNLOAD, 'What\'s new'] : this.auto() ? [UPDATE_NOW, 'What\'s new'] : [ENABLE_AUTO, UPDATE_NOW, 'What\'s new'];
-		const pick = await vscode.window.showInformationMessage(`OpenCursor ${release.version} is available. You have ${this.current}.`, ...actions);
-		if (pick === DOWNLOAD) {
+		const actions = this.elsewhere ? [LOCAL_WINDOW, 'What\'s new'] : kind === 'unknown' ? [DOWNLOAD, 'What\'s new'] : this.auto() ? [UPDATE_NOW, 'What\'s new'] : [ENABLE_AUTO, UPDATE_NOW, 'What\'s new'];
+		const how = this.elsewhere ? ' It installs from a window that is not connected to another machine.' : '';
+		const pick = await vscode.window.showInformationMessage(`OpenCursor ${release.version} is available. You have ${this.current}.${how}`, ...actions);
+		if (pick === LOCAL_WINDOW) {
+			// the updater in the new window takes it from here
+			await vscode.commands.executeCommand('vscode.newWindow', { remoteAuthority: null });
+		} else if (pick === DOWNLOAD) {
 			void vscode.env.openExternal(vscode.Uri.parse(release.pageUrl || RELEASES));
 		} else if (pick === ENABLE_AUTO) {
 			await cfg().update('mode', 'auto', vscode.ConfigurationTarget.Global);
@@ -215,6 +223,7 @@ class Updater implements vscode.Disposable {
 	}
 
 	private kind(): InstallKind {
+		if (this.elsewhere) { return 'unknown'; }
 		const appRoot = vscode.env.appRoot;
 		const root = installRoot(process.platform, appRoot);
 		let linuxPackage: 'deb' | 'rpm' | undefined;

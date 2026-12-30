@@ -13,7 +13,7 @@ import { INLINE_SYSTEM, buildInlinePrompt, computeRegion, findReplacement, witho
 
 export interface InlineSubmitArgs {
 	sessionId: string;
-	uri: string;
+	uri: vscode.Uri;
 	selection: Sel;
 	prompt: string;
 	modelId?: string;
@@ -96,7 +96,7 @@ export function registerInlineEdit(ctx: vscode.ExtensionContext, services: Servi
 	function eolOf(doc: vscode.TextDocument): string { return doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n'; }
 
 	async function submit(args: InlineSubmitArgs): Promise<void> {
-		const uri = vscode.Uri.parse(args.uri);
+		const uri = args.uri;
 		const doc = await vscode.workspace.openTextDocument(uri);
 		const eol = eolOf(doc);
 		const model = pickInlineModel(services, args.modelId);
@@ -269,7 +269,7 @@ export function registerInlineEdit(ctx: vscode.ExtensionContext, services: Servi
 		listeners.set(sessionId, (st, m) => { if (st === 'error') { failure.message = m ?? 'Edit failed'; } });
 		await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'OpenCursor: editing…', cancellable: true }, async (_p, token) => {
 			token.onCancellationRequested(() => { void cancel(sessionId); });
-			await submit({ sessionId, uri: editor.document.uri.toString(), selection: { startLine: sel.start.line, startCol: sel.start.character, endLine: sel.end.line, endCol: sel.end.character }, prompt });
+			await submit({ sessionId, uri: editor.document.uri, selection: { startLine: sel.start.line, startCol: sel.start.character, endLine: sel.end.line, endCol: sel.end.character }, prompt });
 		});
 		listeners.delete(sessionId);
 		if (failure.message) { void vscode.window.showErrorMessage(failure.message); return; }

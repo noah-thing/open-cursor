@@ -99,7 +99,8 @@ export function detectInstall(f: InstallFacts): InstallKind {
 	}
 	if (f.platform === 'linux') {
 		if (f.linuxPackage) { return f.linuxPackage === 'deb' ? 'linux-deb' : 'linux-rpm'; }
-		return f.writable ? 'linux-tar' : 'unknown';
+		// the server in WSL or behind SSH has no resources/app; replacing its folder would take chats and extensions with it
+		return f.writable && /\/resources\/app\/?$/.test(f.appRoot) ? 'linux-tar' : 'unknown';
 	}
 	return 'unknown';
 }

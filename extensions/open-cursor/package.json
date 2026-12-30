@@ -2,7 +2,7 @@
 	"name": "open-cursor",
 	"displayName": "OpenCursor",
 	"description": "Agent, Tab, inline edit and chat for OpenCursor.",
-	"version": "0.2.0",
+	"version": "0.3.0",
 	"publisher": "open-cursor",
 	"license": "MIT",
 	"author": "Noah",

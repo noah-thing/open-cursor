@@ -6,7 +6,7 @@ import * as vscode from 'vscode';
 import * as os from 'os';
 import * as nodePath from 'path';
 import { DEFAULT_ALLOWLIST, DEFAULT_DENYLIST, type AutoRun } from './approval';
-import { toDisplayPath } from '../context/paths';
+import { toDisplayPath, uriFromWebview } from '../context/paths';
 import type { ContextItem, ChatMode, Effort, UiSettings } from '../shared/protocol';
 import type { PromptEnv, PromptRule } from './prompts';
 
@@ -104,7 +104,7 @@ export function referencedFiles(items: readonly ContextItem[]): string[] {
 	const out = new Set<string>();
 	for (const i of items) {
 		if (i.uri && (i.kind === 'file' || i.kind === 'code' || i.kind === 'selection' || i.kind === 'lints')) {
-			try { out.add(toDisplayPath(vscode.Uri.parse(i.uri))); } catch { /* bad uri */ }
+			try { out.add(toDisplayPath(uriFromWebview(i.uri))); } catch { /* bad uri */ }
 		}
 	}
 	const snap = editorSnapshot();

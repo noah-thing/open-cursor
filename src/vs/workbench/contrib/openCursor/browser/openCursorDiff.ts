@@ -9,7 +9,7 @@ import { $, append, addDisposableListener, EventType, getTotalWidth } from '../.
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../base/common/map.js';
-import { URI } from '../../../../base/common/uri.js';
+import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { ICodeEditor, IOverlayWidget, IOverlayWidgetPosition, IViewZone } from '../../../../editor/browser/editorBrowser.js';
 import { EditorContributionInstantiation, registerEditorContribution } from '../../../../editor/browser/editorExtensions.js';
 import { LineSource, renderLines, RenderOptions } from '../../../../editor/browser/widget/diffEditor/components/diffEditorViewZones/renderLines.js';
@@ -77,11 +77,12 @@ class OpenCursorDiffService implements IOpenCursorDiffService {
 
 registerSingleton(IOpenCursorDiffService, OpenCursorDiffService, InstantiationType.Delayed);
 
-CommandsRegistry.registerCommand('_openCursor.diff.set', (accessor, uri: string, hunks: IPendingHunk[], meta?: { fileIndex: number; fileCount: number }) => {
-	accessor.get(IOpenCursorDiffService).set(URI.parse(uri), { hunks: hunks ?? [], fileIndex: meta?.fileIndex ?? 0, fileCount: meta?.fileCount ?? 1 });
+// URIs cross to the extension as objects: only those are translated when it runs on another machine (WSL, SSH)
+CommandsRegistry.registerCommand('_openCursor.diff.set', (accessor, uri: UriComponents, hunks: IPendingHunk[], meta?: { fileIndex: number; fileCount: number }) => {
+	accessor.get(IOpenCursorDiffService).set(URI.revive(uri), { hunks: hunks ?? [], fileIndex: meta?.fileIndex ?? 0, fileCount: meta?.fileCount ?? 1 });
 });
-CommandsRegistry.registerCommand('_openCursor.diff.clear', (accessor, uri: string) => {
-	accessor.get(IOpenCursorDiffService).clear(URI.parse(uri));
+CommandsRegistry.registerCommand('_openCursor.diff.clear', (accessor, uri: UriComponents) => {
+	accessor.get(IOpenCursorDiffService).clear(URI.revive(uri));
 });
 
 const addedLineDecoration = ModelDecorationOptions.register({
@@ -121,11 +122,11 @@ class HunkWidget implements IOverlayWidget {
 		keep.textContent = labelWithKey('Keep', keybindingService, 'openCursor.diff.acceptHunk');
 		this._store.add(addDisposableListener(undo, EventType.CLICK, e => {
 			e.preventDefault();
-			commandService.executeCommand('openCursor.diff.rejectHunk', this._uri.toString(), this._hunkId);
+			commandService.executeCommand('openCursor.diff.rejectHunk', this._uri, this._hunkId);
 		}));
 		this._store.add(addDisposableListener(keep, EventType.CLICK, e => {
 			e.preventDefault();
-			commandService.executeCommand('openCursor.diff.acceptHunk', this._uri.toString(), this._hunkId);
+			commandService.executeCommand('openCursor.diff.acceptHunk', this._uri, this._hunkId);
 		}));
 		this._editor.addOverlayWidget(this);
 	}
@@ -195,8 +196,8 @@ class ReviewBarWidget implements IOverlayWidget {
 		};
 		this._store.add(addDisposableListener(prev, EventType.CLICK, run('openCursor.diff.prevFile')));
 		this._store.add(addDisposableListener(next, EventType.CLICK, run('openCursor.diff.nextFile')));
-		this._store.add(addDisposableListener(undo, EventType.CLICK, run('openCursor.diff.rejectFile', this._uri.toString())));
-		this._store.add(addDisposableListener(keep, EventType.CLICK, run('openCursor.diff.acceptFile', this._uri.toString())));
+		this._store.add(addDisposableListener(undo, EventType.CLICK, run('openCursor.diff.rejectFile', this._uri)));
+		this._store.add(addDisposableListener(keep, EventType.CLICK, run('openCursor.diff.acceptFile', this._uri)));
 		this._editor.addOverlayWidget(this);
 	}
 

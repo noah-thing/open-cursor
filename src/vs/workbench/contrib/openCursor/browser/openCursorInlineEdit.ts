@@ -222,7 +222,7 @@ export class OpenCursorInlineEditController extends Disposable implements IEdito
 		try {
 			await this._commandService.executeCommand('openCursor.inline.submit', {
 				sessionId: this._sessionId,
-				uri: model.uri.toString(),
+				uri: model.uri,
 				selection: this._selection,
 				prompt,
 				modelId: lastModelId,

@@ -9,6 +9,7 @@ const NAMES = [
 	'OpenCursor-0.2.0-linux-arm64.deb', 'OpenCursor-0.2.0-linux-arm64.rpm', 'OpenCursor-0.2.0-linux-arm64.tar.gz',
 	'OpenCursor-0.2.0-linux-x64.deb', 'OpenCursor-0.2.0-linux-x64.rpm', 'OpenCursor-0.2.0-linux-x64.tar.gz',
 	'OpenCursor-0.2.0-macos-arm64.dmg', 'OpenCursor-0.2.0-macos-x64.dmg',
+	'OpenCursor-server-linux-arm64-v0.2.0.tar.gz', 'OpenCursor-server-linux-x64-v0.2.0.tar.gz',
 	'OpenCursor-0.2.0-windows-arm64-portable.zip', 'OpenCursor-0.2.0-windows-arm64-setup.exe',
 	'OpenCursor-0.2.0-windows-x64-portable.zip', 'OpenCursor-0.2.0-windows-x64-setup.exe',
 ];
@@ -65,7 +66,7 @@ test('Windows scripts use UTF-8, wait with ping, and reopen the app on every pat
 test('release JSON: drafts and odd tags are ignored, assets keep their checksum', () => {
 	const r = parseRelease(json)!;
 	assert.strictEqual(r.version, '0.2.0');
-	assert.strictEqual(r.assets.length, 12);
+	assert.strictEqual(r.assets.length, NAMES.length);
 	assert.strictEqual(r.assets[0].digest, 'sha256:abc');
 	assert.strictEqual(parseRelease({ ...json, draft: true }), undefined);
 	assert.strictEqual(parseRelease({ ...json, tag_name: 'latest' }), undefined);
@@ -85,6 +86,8 @@ test('how this copy was installed, on every platform', () => {
 	assert.strictEqual(detectInstall({ ...linux, linuxPackage: 'rpm' }), 'linux-rpm');
 	assert.strictEqual(detectInstall(linux), 'unknown');
 	assert.strictEqual(detectInstall({ ...linux, appRoot: '/home/a/.local/share/opencursor/resources/app', writable: true }), 'linux-tar');
+	// the server a WSL or SSH window runs in
+	assert.strictEqual(detectInstall({ ...linux, appRoot: '/home/a/.open-cursor-server/bin/0123abcd', writable: true }), 'unknown');
 });
 
 test('install roots', () => {

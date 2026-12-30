@@ -187,7 +187,7 @@ jobs:
             gh run rerun "$run" --failed
             sleep 60
           done
-          test "$(gh release view "$VERSION" --json assets --jq '.assets | length')" = 12
+          test "$(gh release view "$VERSION" --json assets --jq '.assets | length')" = 14
       - name: Publish
         run: |
           set -euo pipefail
