@@ -169,8 +169,15 @@ export function applyEdit(content: string, oldString: string, newString: string,
 	const fileLines = content.split(eol);
 	let oldLines = oldS.split(eol);
 	let newLines = newS.split(eol);
-	while (oldLines.length > 1 && oldLines[0].trim() === '') { oldLines = oldLines.slice(1); }
-	while (oldLines.length > 1 && oldLines[oldLines.length - 1].trim() === '') { oldLines = oldLines.slice(0, -1); }
+	// Blank edge lines (a final newline makes one) are not matched, so they stay in the file: the new text gives up as many.
+	while (oldLines.length > 1 && oldLines[0].trim() === '') {
+		oldLines = oldLines.slice(1);
+		if (newLines[0]?.trim() === '') { newLines = newLines.slice(1); }
+	}
+	while (oldLines.length > 1 && oldLines[oldLines.length - 1].trim() === '') {
+		oldLines = oldLines.slice(0, -1);
+		if (newLines[newLines.length - 1]?.trim() === '') { newLines = newLines.slice(0, -1); }
+	}
 	if (oldLines.length && oldLines.some(l => l.trim() !== '')) {
 		const wins = findLineWindows(fileLines, oldLines);
 		if (wins.length === 1 || (wins.length > 1 && replaceAll)) {

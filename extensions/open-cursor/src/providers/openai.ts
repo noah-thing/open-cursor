@@ -146,6 +146,7 @@ export async function* parseOpenAIStream(events: AsyncIterable<SseEvent>, opts: 
 	let last = -1;
 	let finish: string | undefined;
 	let done = false;
+	let refused = false;
 	let usage: Rec | undefined;
 	const split = opts.thinkTags ? new ThinkSplitter() : undefined;
 	for await (const ev of events) {
@@ -154,8 +155,9 @@ export async function* parseOpenAIStream(events: AsyncIterable<SseEvent>, opts: 
 		try { j = JSON.parse(ev.data); } catch { continue; }
 		if (j.error) {
 			const msg = String(j.error.message ?? JSON.stringify(j.error));
-			const status = typeof j.error.code === 'number' ? j.error.code : 500;
-			throw new ProviderError(msg, opts.provider, status, errorKind(status, msg));
+			const code = typeof j.error.code === 'number' ? j.error.code : undefined;
+			// local servers name no status inside a stream; the text alone tells a full context window from a fault
+			throw new ProviderError(msg, opts.provider, code ?? 500, errorKind(code ?? 400, msg));
 		}
 		if (j.usage) { usage = j.usage; }
 		const ch = j.choices?.[0];
@@ -166,6 +168,8 @@ export async function* parseOpenAIStream(events: AsyncIterable<SseEvent>, opts: 
 		if (typeof d.content === 'string' && d.content) {
 			if (split) { yield* split.push(d.content); } else { yield { type: 'text', text: d.content }; }
 		}
+		const no = d.refusal ?? ch.message?.refusal;
+		if (typeof no === 'string' && no) { refused = true; yield { type: 'text', text: no }; }
 		for (const tc of (d.tool_calls as Rec[] | undefined) ?? []) {
 			let idx: number;
 			if (tc.index !== undefined) { idx = tc.index; }
@@ -208,7 +212,8 @@ export async function* parseOpenAIStream(events: AsyncIterable<SseEvent>, opts: 
 		const cached = usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens;
 		yield { type: 'usage', inputTokens: usage.prompt_tokens ?? 0, outputTokens: usage.completion_tokens ?? 0, ...(cached ? { cacheReadTokens: cached } : {}) };
 	}
-	yield { type: 'done', stopReason: sawCalls || finish === 'tool_calls' ? 'tool_use' : finish === 'length' ? 'max_tokens' : finish === 'content_filter' ? 'stop' : 'end_turn' };
+	// 'length' goes before the calls: the last one may be cut off, and the loop has to know why
+	yield { type: 'done', stopReason: refused || finish === 'content_filter' ? 'refusal' : finish === 'length' ? 'max_tokens' : sawCalls || finish === 'tool_calls' ? 'tool_use' : 'end_turn' };
 }
 
 /** A 400 on a model whose thinking fields are unverified, and not about the size of the request. */

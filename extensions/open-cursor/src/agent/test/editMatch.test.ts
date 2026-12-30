@@ -22,6 +22,16 @@ test('whitespace tolerant: spaces vs tabs, with reindent', () => {
 	assert.ok(r.ok && r.fuzzy);
 	if (r.ok) { assert.ok(r.content.includes('return 2;'), r.content); }
 });
+test('a tolerant edit adds no blank line for the final newline of old_string', () => {
+	const tabs = '\tfoo();\n\tnext();\n';
+	const out = (old: string, next: string, src = tabs): string => { const r = applyEdit(src, old, next); return r.ok ? r.content : r.error; };
+	assert.strictEqual(out('    foo();\n', '    bar();\n'), '\tbar();\n\tnext();\n');
+	assert.strictEqual(out('\n    foo();\n', '\n    bar();\n'), '\tbar();\n\tnext();\n');
+	assert.strictEqual(out('    foo();\n', ''), '\tnext();\n', 'deleting a line leaves nothing behind');
+	assert.strictEqual(out('    foo();\n', '    bar();\n\n'), '\tbar();\n\n\tnext();\n', 'a blank line that was asked for stays');
+	assert.strictEqual(out('    foo();\r\n', '    bar();\r\n', '\tfoo();\r\n\tnext();\r\n'), '\tbar();\r\n\tnext();\r\n');
+});
+
 test('trailing whitespace and blank edge lines tolerated', () => {
 	const src = 'a\nb   \nc\n';
 	const r = applyEdit(src, '\nb\nc\n\n', 'B\nc');

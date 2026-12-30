@@ -86,7 +86,8 @@ export type StreamEvent =
 	/** Final, parsed tool call. Always emitted once per call, after its start/deltas. */
 	| { type: 'tool_call'; id: string; name: string; input: unknown }
 	| { type: 'usage'; inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number }
-	| { type: 'done'; stopReason: 'end_turn' | 'tool_use' | 'max_tokens' | 'stop' | 'error' | 'aborted' };
+	/** 'refusal' = the model or the provider's filter declined to answer. */
+	| { type: 'done'; stopReason: 'end_turn' | 'tool_use' | 'max_tokens' | 'stop' | 'refusal' | 'error' | 'aborted' };
 
 export interface FimRequest {
 	readonly model: ModelInfo;

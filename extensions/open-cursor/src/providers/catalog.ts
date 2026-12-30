@@ -88,7 +88,10 @@ export function guessModelInfo(provider: ProviderId, model: string, over: Partia
 		if (/^gpt-5/.test(m)) { ctx = 400_000; out = 128_000; }
 		else if (/^gpt-4\.1/.test(m)) { ctx = 1_047_576; out = 32_768; }
 		else if (/^o\d/.test(m)) { ctx = 200_000; out = 100_000; }
-		else if (/^gpt-4o|^chatgpt-4o/.test(m)) { out = 16_384; }
+		// the turbo previews count as turbo; plain gpt-4 answers from the same 8k its prompt sits in
+		else if (/^gpt-4-(turbo|1106|0125|vision)/.test(m)) { out = 4_096; }
+		else if (/^gpt-4(-0613|-0314)?$/.test(m)) { ctx = 8_192; out = 8_192; }
+		else if (/^gpt-3\.5-turbo/.test(m)) { ctx = 16_385; out = 4_096; }
 		else { out = 16_384; }
 	} else if (provider === 'deepseek') {
 		out = /reasoner/.test(m) ? 64_000 : 8_192;

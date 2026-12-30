@@ -1,6 +1,6 @@
 /*---------------------------------------------------------------------------------------------
  *  OpenCursor. MIT License.
- *  Per shell syntax for changing folder before a command. No vscode import.
+ *  Per shell syntax for changing folder before a command and for starting one. No vscode import.
  *--------------------------------------------------------------------------------------------*/
 
 export type ShellKind = 'powershell' | 'cmd' | 'posix' | 'wsl';
@@ -22,4 +22,16 @@ export function cdLine(kind: ShellKind, cwd: string, command: string): string {
 	if (kind === 'wsl') { return `cd "$(wslpath -a '${cwd.replace(/'/g, `'\\''`)}')" && ${command}`; }
 	if (kind === 'cmd') { return `cd /d "${cwd}" && ${command}`; }
 	return `cd '${cwd.replace(/'/g, `'\\''`)}' && ${command}`;
+}
+
+/** Arguments that make a Windows shell run one command and exit. `verbatim` ones must not be quoted again by node. */
+export function windowsShellArgs(shellPath: string, command: string): { args: string[]; verbatim: boolean } {
+	switch (shellKind(shellPath, 'win32')) {
+		// Windows ships with scripts turned off for PowerShell, which also stops npm and npx (npm.ps1);
+		// RemoteSigned allows local ones, for this process only
+		case 'powershell': return { args: ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-Command', command], verbatim: false };
+		case 'cmd': return { args: ['/d', '/s', '/c', `"${command}"`], verbatim: true };
+		case 'wsl': return { args: /wsl(\.exe)?$/i.test(shellPath) ? ['-e', 'bash', '-l', '-c', command] : ['-l', '-c', command], verbatim: false };
+		default: return { args: ['-l', '-c', command], verbatim: false };
+	}
 }

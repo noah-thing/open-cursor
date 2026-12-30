@@ -312,6 +312,7 @@ export class Mentions {
 				const text = await this.hooks().resolveChat?.(item.id.replace(/^chat:/, ''));
 				return text ? `Earlier conversation "${item.label}":\n${text}` : `[Chat ${item.label} unavailable]`;
 			}
+			case 'page': return `From the page open in the built-in browser${item.detail ? ` (${item.detail})` : ''}:\n${item.content ?? ''}`;
 			case 'image': return `[Attached image: ${item.label}]`;
 			default: return item.content ?? '';
 		}

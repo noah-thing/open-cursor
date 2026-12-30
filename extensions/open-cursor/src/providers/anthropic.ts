@@ -98,9 +98,18 @@ export function buildAnthropicBody(req: ChatRequest): Rec {
 	return body;
 }
 
-const STOP: Record<string, 'end_turn' | 'tool_use' | 'max_tokens' | 'stop'> = {
-	end_turn: 'end_turn', tool_use: 'tool_use', max_tokens: 'max_tokens', stop_sequence: 'stop', refusal: 'stop', pause_turn: 'end_turn',
+const STOP: Record<string, 'end_turn' | 'tool_use' | 'max_tokens' | 'stop' | 'refusal'> = {
+	end_turn: 'end_turn', tool_use: 'tool_use', max_tokens: 'max_tokens', model_context_window_exceeded: 'max_tokens', stop_sequence: 'stop', refusal: 'refusal', pause_turn: 'end_turn',
 };
+
+/** A 400 about thinking blocks sent back: chats from older versions merged several into one, and a changed prompt or history voids them. */
+function thinkingBlocksRefused(e: unknown): boolean {
+	return e instanceof ProviderError && e.status === 400 && e.kind !== 'context' && /thinking|signature/i.test(e.message);
+}
+
+function withoutBlocks(messages: LLMMessage[], drop: WeakSet<LLMContent>): LLMMessage[] {
+	return messages.map(m => m.content.some(c => drop.has(c)) ? { role: m.role, content: m.content.filter(c => !drop.has(c)) } : m);
+}
 
 export async function* parseAnthropicStream(events: AsyncIterable<SseEvent>): AsyncGenerator<StreamEvent> {
 	const blocks = new Map<number, { id: string; name: string; json: string }>();
@@ -165,6 +174,8 @@ export async function* parseAnthropicStream(events: AsyncIterable<SseEvent>): As
 export class AnthropicProvider implements LLMProvider {
 	readonly id = 'anthropic';
 	readonly label = 'Anthropic';
+	/** Thinking blocks the API would not take back; they stay out of every later request. */
+	private readonly refusedBlocks = new WeakSet<LLMContent>();
 	constructor(private readonly o: AnthropicOptions) { }
 
 	private base(model?: string): string { return resolveBase(this.o.baseUrl ?? 'https://api.anthropic.com', model); }
@@ -180,9 +191,20 @@ export class AnthropicProvider implements LLMProvider {
 	}
 
 	private async* run(req: ChatRequest): AsyncGenerator<StreamEvent> {
-		const res = await request('anthropic', joinUrl(this.base(req.model.id), '/v1/messages'), {
-			method: 'POST', headers: { ...await this.headers(), accept: 'text/event-stream' }, body: JSON.stringify(buildAnthropicBody(req)),
+		const send = async (): Promise<Response> => request('anthropic', joinUrl(this.base(req.model.id), '/v1/messages'), {
+			method: 'POST', headers: { ...await this.headers(), accept: 'text/event-stream' },
+			body: JSON.stringify(buildAnthropicBody({ ...req, messages: withoutBlocks(req.messages, this.refusedBlocks) })),
 		}, req.signal);
+		let res: Response;
+		try {
+			res = await send();
+		} catch (e) {
+			const sent = req.messages.flatMap(m => m.content).filter(c => c.type === 'thinking' && block(c) && !this.refusedBlocks.has(c));
+			if (!sent.length || !thinkingBlocksRefused(e)) { throw e; }
+			// all of them: the API takes a history with none, but not one with a gap
+			for (const c of sent) { this.refusedBlocks.add(c); }
+			res = await send();
+		}
 		yield* parseAnthropicStream(sseFromBody(res, req.onActivity));
 	}
 

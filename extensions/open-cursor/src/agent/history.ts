@@ -33,6 +33,30 @@ export function mergeUserEntry(entries: TranscriptEntry[], turn: string, content
 	return e;
 }
 
+const DECLINED = '(Removed: the model declined to answer this.)';
+
+/**
+ * Takes the message the model declined out of its history, because providers go on refusing while it is there.
+ * The entry keeps its turn id, so retrying or editing that message still finds it, and tool results keep their ids.
+ */
+export function withholdDeclined(entries: TranscriptEntry[], turn: string): void {
+	const last = entries[entries.length - 1];
+	if (!last || last.msg.role !== 'user') { return; }
+	const blank = (content: readonly LLMContent[]): LLMContent[] => {
+		const results = content.flatMap((c): LLMContent[] => c.type === 'tool_result' ? [{ type: 'tool_result', toolUseId: c.toolUseId, content: DECLINED, isError: true }] : []);
+		return results.length ? results : [{ type: 'text', text: DECLINED }];
+	};
+	const merged = last.merged ?? [];
+	const mine = merged.filter(x => x.turn === turn);
+	const cut = mine.length ? mine.flatMap(x => x.content) : last.msg.content;
+	const content = blank(cut);
+	entries[entries.length - 1] = {
+		...last,
+		msg: { role: 'user', content: [...last.msg.content.slice(0, last.msg.content.length - cut.length), ...content] },
+		...(mine.length ? { merged: [...merged.filter(x => x.turn !== turn), { turn, content }] } : {}),
+	};
+}
+
 export function transcriptMessages(entries: readonly TranscriptEntry[]): LLMMessage[] {
 	return entries.map(e => e.msg);
 }

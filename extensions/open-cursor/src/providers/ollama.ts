@@ -15,6 +15,17 @@ export interface OllamaOptions {
 }
 
 const DEFAULT_CTX = 16_384;
+/** Window assumed for a model that does not say. */
+const UNKNOWN_CTX = 32_768;
+/** How long one model may take to describe itself, and all of them together. */
+const SHOW_MS = 3_000;
+const SHOW_ALL_MS = 10_000;
+
+/** What requests to a model Ollama has not described will get: `num_ctx` is the real limit, whatever the model could take. */
+export function ollamaLimits(numCtx: number, modelCtx = UNKNOWN_CTX): { contextWindow: number; maxOutputTokens: number } {
+	const ctx = numCtx > 0 ? Math.min(modelCtx, numCtx) : modelCtx;
+	return { contextWindow: ctx, maxOutputTokens: Math.min(8_192, ctx) };
+}
 
 export function toOllamaMessages(system: string, messages: LLMMessage[]): Rec[] {
 	const names = new Map<string, string>();
@@ -88,7 +99,7 @@ export async function* parseOllamaStream(lines: AsyncIterable<string>): AsyncGen
 		}
 	}
 	if (usage) { yield { type: 'usage', inputTokens: usage.i, outputTokens: usage.o }; }
-	yield { type: 'done', stopReason: calls ? 'tool_use' : reason === 'length' ? 'max_tokens' : 'end_turn' };
+	yield { type: 'done', stopReason: reason === 'length' ? 'max_tokens' : calls ? 'tool_use' : 'end_turn' };
 }
 
 /** Raw FIM tokens for families whose Ollama template lacks suffix support. */
@@ -104,6 +115,8 @@ function rawFim(model: string, prefix: string, suffix: string): { prompt: string
 export class OllamaProvider implements LLMProvider {
 	readonly id = 'ollama';
 	readonly label = 'Ollama';
+	/** The last description of each model, for when it is too slow to give one. */
+	private readonly described = new Map<string, { caps?: string[]; ctx?: number }>();
 	constructor(private readonly o: OllamaOptions = {}) { }
 
 	private base(model?: string): string { return resolveBase(this.o.baseUrl ?? 'http://localhost:11434', model); }
@@ -157,33 +170,33 @@ export class OllamaProvider implements LLMProvider {
 		const names: string[] = ((tags.models as Rec[] | undefined) ?? []).map(m => String(m.model ?? m.name));
 		const numCtx = this.o.numCtx ? this.o.numCtx() : DEFAULT_CTX;
 		const out: (ModelInfo | undefined)[] = new Array(names.length);
+		// the caller's signal covers the listing only: a slow description must not cost the whole list
+		const budget = AbortSignal.timeout(SHOW_ALL_MS);
 		let next = 0;
 		const worker = async () => {
 			while (next < names.length) {
 				const i = next++;
-				out[i] = await this.describe(names[i], numCtx, signal);
+				out[i] = await this.describe(names[i], numCtx, budget);
 			}
 		};
 		await Promise.all([worker(), worker(), worker(), worker()]);
 		return out.filter((m): m is ModelInfo => !!m);
 	}
 
-	private async describe(name: string, numCtx: number, signal?: AbortSignal): Promise<ModelInfo | undefined> {
-		let show: Rec = {};
+	private async describe(name: string, numCtx: number, budget: AbortSignal): Promise<ModelInfo | undefined> {
 		try {
-			const res = await request('ollama', joinUrl(this.base(), '/api/show'), { method: 'POST', headers: await this.headers(), body: JSON.stringify({ model: name }) }, signal, 0);
-			show = await res.json() as Rec;
-		} catch (e) { if (isAbort(e, signal)) { throw e; } }
-		const caps: string[] | undefined = show.capabilities;
-		if (caps && !caps.includes('completion')) { return undefined; } // embedding-only
-		const info: Rec = show.model_info ?? {};
-		const ctxKey = Object.keys(info).find(k => k.endsWith('.context_length'));
-		const modelCtx: number = ctxKey ? info[ctxKey] : 32_768;
-		const ctx = numCtx > 0 ? Math.min(modelCtx, numCtx) : modelCtx;
+			const res = await request('ollama', joinUrl(this.base(), '/api/show'), { method: 'POST', headers: await this.headers(), body: JSON.stringify({ model: name }) }, AbortSignal.any([budget, AbortSignal.timeout(SHOW_MS)]), 0);
+			const show = await res.json() as Rec;
+			const info: Rec = show.model_info ?? {};
+			const ctxKey = Object.keys(info).find(k => k.endsWith('.context_length'));
+			this.described.set(name, { caps: show.capabilities, ctx: ctxKey ? info[ctxKey] : undefined });
+		} catch { /* slow or failing: listed with what is known about it */ }
+		const { caps, ctx } = this.described.get(name) ?? {};
+		if (caps ? !caps.includes('completion') : /embed/i.test(name)) { return undefined; } // embedding-only
 		const fim = !!caps?.includes('insert') || isFimName('ollama', name);
 		return {
 			id: modelId('ollama', name), provider: 'ollama', model: name, label: name,
-			contextWindow: ctx, maxOutputTokens: Math.min(8_192, ctx),
+			...ollamaLimits(numCtx, ctx),
 			supportsTools: caps ? caps.includes('tools') : true,
 			supportsImages: caps ? caps.includes('vision') : false,
 			supportsThinking: caps ? caps.includes('thinking') : false,

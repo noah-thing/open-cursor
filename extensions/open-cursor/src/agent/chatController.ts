@@ -22,13 +22,14 @@ import type {
 import type { IContextServiceEx } from '../context/service';
 import { toDisplayPath } from '../context/paths';
 import type { CliAgentInfo } from '../services';
-import { cliHint, installCommand } from '../shared/cliHints';
+import { cliHint, installCommand, isAntigravity } from '../shared/cliHints';
 import { commandWithBinary, findLmStudioApp } from '../connect/lmStudio';
 import { cliEnv, loginShellInfo } from '../cliAgents/detect';
 import { installWithPrivateNode } from '../cliAgents/npmSetup';
-import { COMMON_BIN_DIRS, executableNames, isStaleSessionError } from '../cliAgents/util';
+import { COMMON_BIN_DIRS, executableNames, isStaleSessionError, pathOf } from '../cliAgents/util';
 import { ConnectService } from '../connect/connect';
 import { FREE_AUTO_ID, isFreeModel } from '../providers/free';
+import { stripBom, unsafeEncoding } from '../edits/encoding';
 import { HelpNavigator } from '../help/navigator';
 import { issueUrl, modelKind } from '../help/issue';
 import { buildHelpSystemPrompt } from '../help/prompt';
@@ -128,6 +129,7 @@ const BUILTIN_COMMANDS: { name: string; description: string }[] = [
 
 const CHAT_VISIBLE_KEY = 'openCursor.chat.visible';
 const LAST_WORK_CHAT_KEY = 'openCursor.chat.lastWork';
+const LAST_MODEL_KEY = 'openCursor.chat.lastModel';
 /** How often streamed text marks the chat as unsaved, so closing the window mid turn loses seconds, not the turn. */
 const STREAM_SAVE_MS = 3000;
 
@@ -145,6 +147,11 @@ export function createChatController(ctx: vscode.ExtensionContext, services: Ser
 	const controller = new ChatController(ctx, services);
 	controller.register();
 	return controller;
+}
+
+/** Agents the user switched off one by one in Settings > Subscriptions. */
+function hiddenAgents(): string[] {
+	return vscode.workspace.getConfiguration('openCursor').get<string[]>('cli.hidden') ?? [];
 }
 
 /** npm from the user's own Node.js (the private copy in ~/.open-cursor does not count: terminals cannot see it). */
@@ -249,6 +256,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		d.push(vscode.window.onDidChangeActiveTextEditor(() => this.postActiveEditor()));
 		d.push(vscode.workspace.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration('openCursor')) { this.post({ type: 'settings', settings: readUiSettings() }); }
+			if (e.affectsConfiguration('openCursor.cli.hidden') || e.affectsConfiguration('openCursor.models.hidden')) { void this.refreshModels().then(() => this.postAgents()); }
 		}));
 		d.push(vscode.window.onDidChangeTextEditorSelection(e => {
 			if (e.textEditor === vscode.window.activeTextEditor && e.kind !== undefined) { this.setChatFocused(false); }
@@ -453,7 +461,9 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 			case 'deleteChat': return this.deleteChat(m.chatId);
 			case 'renameChat': return this.renameChat(m.chatId, m.title);
 			case 'setMode': return this.setMode(m.chatId, m.mode);
-			case 'setModel': return this.setModel(m.chatId, m.modelId);
+			case 'setModel':
+				void this.ctx.globalState.update(LAST_MODEL_KEY, m.modelId);
+				return this.setModel(m.chatId, m.modelId);
 			case 'continueOn': return this.continueOn(m.chatId, m.modelId);
 			case 'reportProblem': {
 				const sc = m.chatId ? await this.store.get(m.chatId) : undefined;
@@ -525,8 +535,9 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 			let cliOptions: ModelOption[] = [];
 			try {
 				const agents = await this.services.cli.detect();
-				cliOptions = agents.filter(a => a.binaryPath).flatMap(a => a.models.map(m => ({
-					id: `cli:${a.id}/${m.id}`, label: `${a.label}: ${m.label}`, provider: 'cli', supportsImages: a.id !== 'gemini-cli', supportsThinking: false, hasKey: a.loggedIn !== false, free: m.free === true || undefined,
+				const hidden = hiddenAgents();
+				cliOptions = agents.filter(a => a.binaryPath && !hidden.includes(a.id)).flatMap(a => a.models.map(m => ({
+					id: `cli:${a.id}/${m.id}`, label: `${a.label}: ${m.label}`, provider: 'cli', supportsImages: a.id !== 'gemini-cli' || isAntigravity(a.binaryPath), supportsThinking: false, hasKey: a.loggedIn !== false, free: m.free === true || undefined,
 				})));
 			} catch { /* CLI detection failed: native models only */ }
 			this.modelOptions = [...options, ...cliOptions];
@@ -594,7 +605,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		}
 		this.post({
 			type: 'agents',
-			agents: agents.map(a => ({
+			agents: agents.filter(a => !hiddenAgents().includes(a.id)).map(a => ({
 				id: a.id, label: a.label, installed: !!a.binaryPath, loggedIn: a.loggedIn,
 				modelId: a.binaryPath ? `cli:${a.id}/${a.models.find(x => x.id === 'default')?.id ?? a.models[0]?.id ?? 'default'}` : undefined,
 			})),
@@ -610,8 +621,8 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 			await this.refreshModels();
 			return;
 		}
-		// Codex and Gemini CLI come from npm: without Node.js on this computer, install them with a private copy
-		const npmPkg: Record<string, [string, string]> = { codex: ['@openai/codex', 'codex'], 'gemini-cli': ['@google/gemini-cli', 'gemini'] };
+		// Codex comes from npm: without Node.js on this computer, install it with a private copy
+		const npmPkg: Record<string, [string, string]> = { codex: ['@openai/codex', 'codex'] };
 		if (action === 'install' && npmPkg[id] && !(await hasSystemNpm())) {
 			const [pkg, bin] = npmPkg[id];
 			const label = this.services.cli.get(id as CliAgentInfo['id'])?.label ?? id;
@@ -626,7 +637,8 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 			}
 			return;
 		}
-		const hint = cliHint(id);
+		const binary = this.services.cli.get(id as CliAgentInfo['id'])?.binaryPath;
+		const hint = cliHint(id, binary);
 		const command = action === 'install' ? installCommand(hint) : hint.loginCommand;
 		if (!command) {
 			void vscode.window.showInformationMessage(hint.login);
@@ -635,10 +647,14 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		const label = this.services.cli.get(id as CliAgentInfo['id'])?.label ?? id;
 		// The chat may fill the window; the terminal lives under the editor, so bring it back first.
 		await vscode.commands.executeCommand('workbench.action.restoreAuxiliaryBar').then(undefined, () => undefined);
-		const term = vscode.window.createTerminal({ name: (action === 'install' ? 'Install ' : 'Sign in to ') + label });
+		// the Windows install commands are PowerShell, whatever the user's own terminal is; and a CLI installed
+		// with the private Node.js needs that Node.js on the PATH to start
+		const shellPath = action === 'install' && process.platform === 'win32' ? 'powershell.exe' : undefined;
+		const env = action === 'signIn' ? { PATH: pathOf(await cliEnv(binary)) } : undefined;
+		const term = vscode.window.createTerminal({ name: (action === 'install' ? 'Install ' : 'Sign in to ') + label, shellPath, env });
 		term.show();
 		// A one click install may not be on the terminal's PATH, so sign in through the path we detected.
-		term.sendText(action === 'signIn' ? commandWithBinary(command, this.services.cli.get(id as CliAgentInfo['id'])?.binaryPath, vscode.env.shell) : command);
+		term.sendText(action === 'signIn' ? commandWithBinary(command, binary, vscode.env.shell) : command);
 		this.watchAgent(id, term);
 	}
 
@@ -718,6 +734,8 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		if (configured && (!listed || listed.hasKey)) {
 			return configured;
 		}
+		const last = this.ctx.globalState.get<string>(LAST_MODEL_KEY);
+		if (last && this.usable(last)) { return last; }
 		const api = this.services.registry.getDefaultModel('chat');
 		if (api && this.usable(api.id) && !LOCAL_PROVIDERS.has(api.provider)) {
 			return api.id;
@@ -776,6 +794,13 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		return sc;
 	}
 
+	/** An empty chat used again starts like a new one, so a changed default model or mode counts. */
+	private asNew(sc: StoredChat): void {
+		sc.chat.mode = readDefaultMode();
+		sc.chat.modelId = this.defaultModelId();
+		this.store.markDirty(sc.chat.id);
+	}
+
 	private postChats(): void {
 		this.post({ type: 'chats', chats: this.store.summaries(), openChatIds: this.store.openChatIds });
 	}
@@ -804,6 +829,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		// reuse an untouched active chat instead of piling up empty ones
 		const cur = this.store.activeChatId ? await this.store.get(this.store.activeChatId) : undefined;
 		if (cur && cur.chat.messages.length === 0 && cur.chat.status === 'idle' && cur.chat.mode !== 'help') {
+			this.asNew(cur);
 			await this.activate(cur);
 			return cur;
 		}
@@ -811,6 +837,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		for (const s of this.store.summaries().filter(x => x.title === DEFAULT_TITLE && x.status === 'idle' && !this.store.isUnreadable(x.id)).slice(0, 3)) {
 			const empty = await this.store.get(s.id);
 			if (empty && empty.chat.messages.length === 0 && empty.chat.mode !== 'help') {
+				this.asNew(empty);
 				await this.activate(empty);
 				return empty;
 			}
@@ -1572,7 +1599,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 			hooks, signal,
 		});
 		if (reason === 'error') { turn.errored = true; }
-		sc.chat.contextUsage = { used: estimateMessagesTokens(sc.transcript.map(e => e.msg)), limit: model.contextWindow || 128000 };
+		sc.chat.contextUsage = { used: estimateMessagesTokens(sc.transcript.map(e => e.msg)), limit: sc.chat.contextUsage?.limit || model.contextWindow || 128000 };
 	}
 
 	private async confirmOutside(absPath: string, action: string, signal: AbortSignal): Promise<boolean> {
@@ -1702,8 +1729,8 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 			let after: string | undefined;
 			let bytes: Uint8Array | undefined;
 			try { bytes = await vscode.workspace.fs.readFile(uri); } catch { bytes = undefined; }
-			// a binary file (an image, an archive) is not reviewed as text: decoding and writing it back would corrupt it
-			if (bytes && bytes.subarray(0, 8000).includes(0)) { return; }
+			// a binary file or one in another encoding is not reviewed as text: decoding and writing it back would corrupt it
+			if (bytes && (bytes.subarray(0, 8000).includes(0) || unsafeEncoding(bytes))) { return; }
 			after = bytes ? new TextDecoder().decode(bytes) : undefined;
 			const hasOriginal = originals.has(key);
 			const before = originals.get(key);
@@ -1716,13 +1743,13 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 				}
 				return;
 			}
+			// without a file tracker there is nothing to compare with
+			if (!hasOriginal && !reviewed.has(key)) { return; }
 			let override: string | null | undefined;
 			if (!reviewed.has(key)) {
 				reviewed.add(key);
-				if (hasOriginal) {
-					if (before === after) { reviewed.delete(key); return; }
-					override = before ?? null;
-				}
+				if (before !== undefined && stripBom(before) === after) { reviewed.delete(key); return; }
+				override = before ?? null;
 			}
 			await edits.applyContent(uri, after, 'agent', sc.chat.id, override);
 		};
@@ -1926,6 +1953,17 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 			if (!text.trim()) { void vscode.window.showInformationMessage('Select text in the terminal first.'); return; }
 			const first = text.split('\n').find(l => l.trim())?.trim().slice(0, 40) ?? 'output';
 			await this.addContextToChat([{ id: newId('term'), kind: 'terminal', label: `Terminal: ${first}`, content: text.slice(-20000) }]);
+		});
+		// The built-in browser's Add to Chat buttons end here (browserEditorChatFeatures.ts in core).
+		reg('openCursor.chat.addFromBrowser', async (sent?: { label?: string; detail?: string; text?: string; image?: string }[]) => {
+			const items = (Array.isArray(sent) ? sent : []).flatMap((s): ContextItem[] => {
+				const label = String(s.label || 'Page').slice(0, 60);
+				return [
+					...(s.text ? [{ id: newId('page'), kind: 'page' as const, label, detail: s.detail, content: String(s.text).slice(0, 40_000) }] : []),
+					...(s.image?.startsWith('data:image/') ? [{ id: newId('img'), kind: 'image' as const, label, content: s.image }] : []),
+				];
+			});
+			if (items.length) { await this.addContextToChat(items); }
 		});
 		reg('openCursor.chat.fixWithAgent', async (uriStr?: string, diags?: { line: number; character: number; message: string; source?: string }[]) => {
 			const ed = vscode.window.activeTextEditor;

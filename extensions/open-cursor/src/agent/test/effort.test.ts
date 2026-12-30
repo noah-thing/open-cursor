@@ -35,7 +35,7 @@ test('CLIs get a flag only when the person picked a level', () => {
 	assert.deepStrictEqual(claudeEffortArgs('off'), ['--effort', 'low']);
 	assert.deepStrictEqual(codexEffortArgs('auto'), []);
 	assert.deepStrictEqual(codexEffortArgs('max'), ['-c', 'model_reasoning_effort="xhigh"']);
-	assert.deepStrictEqual(codexEffortArgs('off'), ['-c', 'model_reasoning_effort="minimal"']);
+	assert.deepStrictEqual(codexEffortArgs('off'), ['-c', 'model_reasoning_effort="low"']);
 	assert.deepStrictEqual(codexEffortArgs('medium'), ['-c', 'model_reasoning_effort="medium"']);
 });
 

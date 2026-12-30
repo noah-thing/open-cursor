@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { ChatMode, TodoItem } from '../shared/protocol';
+import { unreadable } from './unreadable';
 
 /** Every temporary line Debug mode adds carries this literal, so it can be found and proven gone. */
 export const DEBUG_MARKER = 'OC-DEBUG';
@@ -19,7 +20,10 @@ interface Parsed { segments: string[][] }
  * that could write or run something we cannot see: output redirection, command substitution,
  * subshells, here-docs, process substitution, env assignments.
  */
-function parseCommand(cmd: string): Parsed | string {
+function parseCommand(cmd: string, platform: string): Parsed | string {
+	const doubt = unreadable(cmd, platform);
+	if (doubt) { return doubt; }
+	const win = platform === 'win32';
 	const segments: string[][] = [];
 	let cur: string[] = [];
 	let word = '';
@@ -29,16 +33,19 @@ function parseCommand(cmd: string): Parsed | string {
 	const endSegment = (): void => { endWord(); if (cur.length) { segments.push(cur); } cur = []; };
 	for (let i = 0; i < cmd.length; i++) {
 		const c = cmd[i];
+		if (win && quote && (c === '\n' || (quote === '\'' && /^(?:["&|<>]|\s[-\/^])/.test(cmd.slice(i, i + 2))))) { return 'special characters in single quotes, which cmd does not read as quotes (use double quotes)'; }
 		if (quote === '\'') {
 			if (c === '\'') { quote = undefined; } else { word += c; }
 			continue;
 		}
-		if (c === '\\') { word += cmd[i + 1] ?? ''; has = true; i++; continue; }
+		if (c === '\\' && !win) { word += cmd[i + 1] ?? ''; has = true; i++; continue; }
 		if (c === '`' || (c === '$' && cmd[i + 1] === '(')) { return 'command substitution'; }
 		if (quote === '"') {
 			if (c === '"') { quote = undefined; } else { word += c; }
 			continue;
 		}
+		if (c === '$' && cmd[i + 1] === '\'') { return 'an escaped string'; }
+		if (win && (c === '{' || c === '}')) { return 'a script block'; }
 		if (c === '\'' || c === '"') { quote = c; has = true; continue; }
 		if (c === '>' || c === '<') {
 			if (c === '>' && (cmd[i + 1] === '(')) { return 'process substitution'; }
@@ -61,7 +68,8 @@ function parseCommand(cmd: string): Parsed | string {
 	}
 	if (quote) { return 'unterminated quote'; }
 	endSegment();
-	return { segments };
+	// Git Bash drops the backslashes PowerShell and cmd keep, which can turn a word into a flag
+	return { segments: win ? segments.flatMap(s => [s, s.map(w => w.replace(/\\/g, ''))]) : segments };
 }
 
 const SIMPLE_READ_COMMANDS = new Set([
@@ -75,8 +83,8 @@ const GIT_READ_SUBCOMMANDS = new Set([
 	'name-rev', 'diff-tree', 'diff-index', 'for-each-ref', 'count-objects', 'whatchanged', 'show-ref', 'check-ignore', 'blame',
 ]);
 
-/** Flags that make an otherwise harmless command write a file or run a program. */
-const DANGEROUS_FLAG = /^(?:--output(?:=.*)?|--ext-diff|--pre(?:=.*)?|--pre-glob(?:=.*)?|--hostname-bin(?:=.*)?|--open-files-in-pager(?:=.*)?|-O.*|--exec|--in-place)$/;
+/** Flags that make an otherwise harmless command write a file or run a program. Git also takes shortened names. */
+const DANGEROUS_FLAG = /^(?:--output(?:=.*)?|--ext[a-z-]*|--pre(?:=.*)?|--pre-glob(?:=.*)?|--hostname-bin(?:=.*)?|--op[a-z-]*(?:=.*)?|-O.*|--exec|--in-place)$/;
 
 function flagIn(args: string[], flags: string[]): boolean {
 	return args.some(a => flags.some(f => a === f || a.startsWith(f + '=')));
@@ -124,7 +132,7 @@ function gitSegmentOk(args: string[]): string | undefined {
 	}
 }
 
-function segmentProblem(words: string[]): string | undefined {
+function segmentProblem(words: string[], platform: string): string | undefined {
 	const [cmd, ...args] = words;
 	if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(cmd)) { return 'an environment assignment before the command'; }
 	if (cmd === 'git') { return gitSegmentOk(args); }
@@ -133,6 +141,8 @@ function segmentProblem(words: string[]): string | undefined {
 		if (cmd === 'sort' && args.some(a => /^-[a-zA-Z]*o/.test(a) && !a.startsWith('--'))) { return 'sort -o'; }
 		if (cmd === 'tree' && args.some(a => /^-[a-zA-Z]*o/.test(a) && !a.startsWith('--'))) { return 'tree -o'; }
 		if (cmd === 'date' && args.some(a => a === '-s' || a === '--set' || a.startsWith('--set='))) { return 'date -s'; }
+		if (platform === 'win32' && cmd === 'sort' && args.some(a => /^\/o/i.test(a))) { return 'sort /o'; }
+		if (platform === 'win32' && cmd === 'date' && args.some(a => !/^([-+]|\/t$)/i.test(a))) { return 'date with a value'; }
 		if (cmd === 'hostname' && args.length > 0) { return 'hostname with arguments'; }
 		return undefined;
 	}
@@ -170,12 +180,12 @@ export type ReadOnlyCheck = { readonly ok: true } | { readonly ok: false; readon
  * write, install, build, start a process or reach the network is refused, as is any construct
  * (redirects, substitutions, subshells) that hides what runs.
  */
-export function isReadOnlyCommand(command: string): ReadOnlyCheck {
-	const parsed = parseCommand(command);
+export function isReadOnlyCommand(command: string, platform: string = process.platform): ReadOnlyCheck {
+	const parsed = parseCommand(command, platform);
 	if (typeof parsed === 'string') { return { ok: false, reason: `it uses ${parsed}` }; }
 	if (parsed.segments.length === 0) { return { ok: false, reason: 'it is empty' }; }
 	for (const words of parsed.segments) {
-		const problem = segmentProblem(words);
+		const problem = segmentProblem(words, platform);
 		if (problem) { return { ok: false, reason: `\`${problem}\` is not on the read-only list` }; }
 	}
 	return { ok: true };

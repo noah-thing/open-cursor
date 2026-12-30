@@ -84,7 +84,9 @@ export function editorSnapshot(): Pick<PromptEnv, 'activeFile' | 'openFiles'> {
 
 export function buildEnv(rules: PromptRule[], agentRules: { name: string; description: string }[]): PromptEnv {
 	const snap = editorSnapshot();
-	const shell = process.env.SHELL ? nodePath.basename(process.env.SHELL) : vscode.env.shell ? nodePath.basename(vscode.env.shell) : undefined;
+	// On Windows SHELL is only set when the editor was started from Git Bash; commands run in the terminal's shell.
+	const shellPath = process.platform === 'win32' ? vscode.env.shell || 'powershell.exe' : process.env.SHELL || vscode.env.shell;
+	const shell = shellPath ? nodePath.basename(shellPath) : undefined;
 	return {
 		os: `${process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : 'Linux'} ${os.release()} (${process.arch})`,
 		shell,

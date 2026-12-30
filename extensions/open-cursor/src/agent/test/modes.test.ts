@@ -75,6 +75,17 @@ test('read-only shell: refuses anything that can change state', () => {
 	]) { assert.strictEqual(isReadOnlyCommand(c).ok, false, `should refuse: ${c}`); }
 });
 
+test('read-only shell: a command another shell would read differently is refused', () => {
+	for (const c of [
+		'echo "a\\" ; Remove-Item x #"', "echo 'a & del x'", "echo 'a > b.txt'", 'sort { Remove-Item x }', 'sort /o out.txt in.txt', 'git log ^--output=x', 'echo ^" & del x ^"', 'echo --% "\nRemove-Item x #"', 'echo "a\ndel x"', 'echo \u201c" ; Remove-Item x #"', "echo @'\n' ; Remove-Item x #'",
+		"echo 'a --output=x'", 'git diff --out\\put=x',
+	]) { assert.strictEqual(isReadOnlyCommand(c, 'win32').ok, false, `should refuse: ${JSON.stringify(c)}`); }
+	for (const c of [
+		"echo $'\\'' ; rm x #'", "ls # '\nrm x #'", 'echo a\rrm x', 'echo a\u0015rm x', 'git grep --open=./x foo',
+	]) { assert.strictEqual(isReadOnlyCommand(c, 'darwin').ok, false, `should refuse: ${JSON.stringify(c)}`); }
+	for (const c of ['type src\\a.ts', 'cat C:\\work\\a.ts', 'rg "\\bfoo\\b|bar" src', "rg 'foo' src", 'git show "HEAD^"', 'git show HEAD^', 'cd src && ls']) { assert.deepStrictEqual(isReadOnlyCommand(c, 'win32'), { ok: true }, c); }
+});
+
 test('read-only terminal tool refuses a bad command before the runner is reached', async () => {
 	let ran = 0;
 	const base = BUILTIN_TOOLS.find(t => t.schema.name === 'run_terminal_cmd')!;

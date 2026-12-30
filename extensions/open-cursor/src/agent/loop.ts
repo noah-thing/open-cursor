@@ -4,14 +4,17 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { ChatRequest, LLMContent, LLMMessage, ModelInfo, StreamEvent } from '../providers/types';
-import { QUOTA_RE } from '../providers/http';
+import { QUOTA_RE, isMalformedCall } from '../providers/http';
 import { ProviderError } from '../providers/types';
 import type { IProviderRegistry, Services } from '../services';
 import type { ChatMode, ToolPart } from '../shared/protocol';
 import { needsApproval, suggestAllowPrefix, type ApprovalPolicy } from './approval';
-import { mergeUserEntry, transcriptMessages, type TranscriptEntry } from './history';
+import { describeOverflow, outputLimit, smallerOutput, statedLimits, toolResultChars } from './contextLimit';
+import { mergeUserEntry, transcriptMessages, withholdDeclined, type TranscriptEntry } from './history';
+import { BLOCK_FROM, RepeatGuard, mayRepeat } from './repeats';
+import { Reply } from './reply';
 import {
-	applySummary, capText, chooseSplit, dropOrphanToolResults, estimateRequestTokens, pruneOldToolResults, renderForSummary,
+	appendUserContent, applySummary, capText, chooseSplit, dropOrphanToolResults, estimateMessagesTokens, estimateRequestTokens, pruneOldToolResults, renderForSummary,
 } from './tokens';
 import {
 	DEBUG_MARKER, cleanupReminder, formatTodoState, openTodos, toolBlockedReason, turnEndReminders, type MarkerHit,
@@ -61,9 +64,14 @@ export interface LoopParams {
 
 export type StopReason = 'done' | 'aborted' | 'error' | 'max_iterations';
 
-const MAX_TOOL_RESULT_CHARS = 40000;
 const UI_OUTPUT_CHARS = 8000;
 const COMPACT_THRESHOLD = 0.85;
+const MAX_CONTEXT_RETRIES = 6;
+const MAX_MALFORMED_RETRIES = 2;
+/** Replies in a row whose tool call was cut off by the output limit before the turn gives up. */
+const MAX_CUT_OFF = 4;
+
+const MALFORMED_NOTE = 'Your last tool call was not well formed, so it could not be read and did not run. Send it again as one complete call with valid arguments.';
 
 const SUMMARY_SYSTEM = 'You compress a coding assistant conversation so work can continue after older messages are dropped. Write a dense, factual summary in markdown with these sections: Goal (the user\'s original request and any later changes, near verbatim), Done (files changed with what changed, commands run and their outcomes), Findings (facts about the codebase that matter: paths, function names, conventions, errors seen), State (what is in progress, open problems, next step). Keep exact paths, identifiers, commands and error messages. No preamble.';
 
@@ -116,7 +124,7 @@ async function collectText(registry: IProviderRegistry, req: ChatRequest): Promi
 	let out = '';
 	for await (const ev of registry.stream(req)) {
 		if (ev.type === 'text') { out += ev.text; }
-		if (ev.type === 'done' && ev.stopReason === 'error') { throw new Error('summary request failed'); }
+		if (ev.type === 'done' && (ev.stopReason === 'error' || ev.stopReason === 'refusal')) { throw new Error('summary request failed'); }
 	}
 	return out.trim();
 }
@@ -207,16 +215,29 @@ export const MAX_CLEANUP_REMINDERS = 3;
 
 interface PendingCall { id: string; name: string; argsText: string; input?: unknown; finished: boolean; shown: boolean }
 
+/** True for a call the output limit cut short: its arguments do not parse, or it is the last one and never got any. */
+function isCutOff(c: PendingCall, last: boolean, tool: ToolDef | undefined): boolean {
+	const args = asArgs(c.input);
+	if (!args) { return true; }
+	const required = tool?.schema.parameters.required;
+	return last && !Object.keys(args).length && Array.isArray(required) && required.length > 0;
+}
+
 export async function runAgentLoop(p: LoopParams): Promise<StopReason> {
 	const { services, model, hooks, signal, transcript, settings } = p;
 	const registry = services.registry;
-	const limit = model.contextWindow > 0 ? model.contextWindow : 128000;
-	const recentCalls: string[] = [];
+	// the server's own number replaces this one when it refuses a request for its length
+	let limit = model.contextWindow > 0 ? model.contextWindow : 128000;
+	const wanted = Math.min(model.maxOutputTokens || 8192, 32000);
+	const repeats = new RepeatGuard();
 	let continuations = 0;
+	let cutOffs = 0;
 	let forcedCompaction = false;
-	// set after a 402 "can only afford N tokens": every later request asks for no more than this
-	let affordCap: number | undefined;
+	// set after a request was refused over its max_tokens: later ones ask for no more than this
+	let affordCap = Infinity;
 	let affordRetried = false;
+	// the same for a full window, until the conversation gets shorter
+	let roomCap = Infinity;
 	let iterations = 0;
 
 	const push = (msg: LLMMessage): void => {
@@ -226,29 +247,47 @@ export async function runAgentLoop(p: LoopParams): Promise<StopReason> {
 
 	// a summary that could not be made is retried only once the conversation has grown, not on every step
 	let compactFailedAt = -1;
-	const manageContext = async (force: boolean): Promise<void> => {
-		let est = estimateRequestTokens(p.system, transcriptMessages(transcript), p.tools.schemas);
+	const fixedSize = estimateRequestTokens(p.system, [], p.tools.schemas);
+	const promptSize = (): number => fixedSize + estimateMessagesTokens(transcriptMessages(transcript));
+	/** Makes the conversation smaller when it needs to be. Returns true when it did. */
+	const manageContext = async (force: boolean): Promise<boolean> => {
+		const before = promptSize();
+		let est = before;
 		hooks.onContextUsage(est, limit);
 		// the answer needs room too: providers count input plus max_tokens against the window
-		const reserve = Math.min(Math.min(model.maxOutputTokens || 8192, 32000), limit * 0.25);
-		if (!force && (est + reserve <= limit * COMPACT_THRESHOLD || (compactFailedAt >= 0 && transcript.length < compactFailedAt + 4))) { return; }
-		const pruned = pruneOldToolResults(transcriptMessages(transcript), 8, 800);
-		pruned.forEach((m, i) => { transcript[i] = { ...transcript[i], msg: m }; });
-		est = estimateRequestTokens(p.system, pruned, p.tools.schemas);
-		if (!force && est + reserve <= limit * COMPACT_THRESHOLD) { hooks.onContextUsage(est, limit); return; }
-		const id = `summarize_${Date.now()}`;
-		hooks.onToolPart({ type: 'tool', id, name: 'summarize', status: 'running', title: 'Summarizing earlier context' });
-		let ok = false;
-		try {
-			ok = await compactTranscript(registry, model, transcript, signal, force ? 1 : 3);
-		} catch { ok = false; }
-		compactFailedAt = ok ? -1 : transcript.length;
-		hooks.onToolPart({ type: 'tool', id, name: 'summarize', status: ok ? 'done' : 'cancelled', title: ok ? 'Summarized earlier context' : 'Could not summarize context' });
-		if (ok) {
-			hooks.onTranscript();
-			est = estimateRequestTokens(p.system, transcriptMessages(transcript), p.tools.schemas);
-			hooks.onContextUsage(est, limit);
+		const reserve = Math.min(wanted, limit * 0.25);
+		const fits = (): boolean => est + reserve <= limit * COMPACT_THRESHOLD;
+		if (!force && (fits() || (compactFailedAt >= 0 && transcript.length < compactFailedAt + 4))) { return false; }
+		const prune = (keepRecent: number, maxChars: number): void => {
+			pruneOldToolResults(transcriptMessages(transcript), keepRecent, maxChars).forEach((m, i) => { transcript[i] = { ...transcript[i], msg: m }; });
+			est = promptSize();
+		};
+		prune(8, 800);
+		let summarized = false;
+		const keepTurns = force ? 1 : 3;
+		if ((force || !fits()) && chooseSplit(transcriptMessages(transcript), keepTurns) !== undefined) {
+			const id = `summarize_${Date.now()}`;
+			hooks.onToolPart({ type: 'tool', id, name: 'summarize', status: 'running', title: 'Summarizing earlier context' });
+			try {
+				summarized = await compactTranscript(registry, { ...model, contextWindow: limit }, transcript, signal, keepTurns);
+			} catch { summarized = false; }
+			compactFailedAt = summarized ? -1 : transcript.length;
+			hooks.onToolPart({ type: 'tool', id, name: 'summarize', status: summarized ? 'done' : 'cancelled', title: summarized ? 'Summarized earlier context' : 'Could not summarize context' });
+			est = promptSize();
 		}
+		// A small window can be full after a few steps of one turn, before there is anything to summarize:
+		// shorten the newer tool results too, the last ones only when nothing else makes room.
+		const full = (): boolean => est + Math.max(1024, limit / 8) > limit;
+		if (full() || (force && !summarized)) { prune(2, 2000); }
+		if (full()) { prune(0, toolResultChars(limit)); }
+		if (full()) { prune(0, 2000); }
+		if (est >= before) { return false; }
+		if (!force) { roomCap = Infinity; }
+		// the results of earlier calls may be gone, so asking again is fair
+		repeats.reset();
+		hooks.onTranscript();
+		hooks.onContextUsage(est, limit);
+		return true;
 	};
 
 	const tracking: TurnTracking = { edited: new Set(), baseline: new Map(), lintsRun: false, todoWritten: false, sent: new Set(), cleanupAttempts: 0 };
@@ -275,36 +314,45 @@ export async function runAgentLoop(p: LoopParams): Promise<StopReason> {
 
 		// retry the model call only while nothing has been emitted yet
 		const calls = new Map<string, PendingCall>();
-		let text = '';
-		let thinking = '';
-		let signature: string | undefined;
+		let reply = new Reply();
 		let stopReason: Extract<StreamEvent, { type: 'done' }>['stopReason'] | undefined;
 		let emitted = false;
 		let thinkingOpen = false;
 		let attempt = 0;
+		let contextRetries = 0;
+		let malformed = 0;
+		let remind = false;
+		let maxTokens = wanted;
 		let failure: unknown;
+		const cancelRows = (): void => {
+			for (const c of calls.values()) { hooks.onToolPart({ type: 'tool', id: c.id, name: c.name, status: 'cancelled', title: c.name }); }
+		};
 
 		for (;;) {
-			calls.clear(); text = ''; thinking = ''; signature = undefined; stopReason = undefined; failure = undefined;
+			calls.clear(); reply = new Reply(); stopReason = undefined; failure = undefined;
+			maxTokens = outputLimit(Math.min(wanted, affordCap, roomCap), limit, promptSize());
+			const messages = dropOrphanToolResults(transcriptMessages(transcript));
+			if (remind) { appendUserContent(messages, [{ type: 'text', text: MALFORMED_NOTE }]); }
 			const req: ChatRequest = {
-				model, system: p.system, messages: dropOrphanToolResults(transcriptMessages(transcript)), tools: p.tools.schemas.length ? p.tools.schemas : undefined,
-				maxTokens: Math.min(model.maxOutputTokens || 8192, 32000, affordCap ?? Infinity), thinking: !thinkingOff && settings.thinking && model.supportsThinking, effort: settings.effort, signal,
+				model, system: p.system, messages, tools: p.tools.schemas.length ? p.tools.schemas : undefined,
+				maxTokens, thinking: !thinkingOff && settings.thinking && model.supportsThinking, effort: settings.effort, signal,
 			};
 			try {
 				for await (const ev of registry.stream(req)) {
 					if (signal.aborted) { break; }
 					switch (ev.type) {
 						case 'thinking':
-							emitted = true; thinkingOpen = true; thinking += ev.text; hooks.onThinking(ev.text); break;
-						case 'thinking_signature': signature = ev.signature; break;
+							emitted = true; thinkingOpen = true; reply.addThinking(ev.text); hooks.onThinking(ev.text); break;
+						case 'thinking_signature': reply.addSignature(ev.signature); break;
 						case 'text':
 							emitted = true;
 							if (thinkingOpen) { thinkingOpen = false; hooks.onThinkingDone(); }
-							text += ev.text; hooks.onText(ev.text); break;
+							reply.addText(ev.text); hooks.onText(ev.text); break;
 						case 'tool_call_start': {
 							emitted = true;
 							if (thinkingOpen) { thinkingOpen = false; hooks.onThinkingDone(); }
 							calls.set(ev.id, { id: ev.id, name: ev.name, argsText: '', finished: false, shown: false });
+							reply.addCall(ev.id);
 							hooks.onToolPart(toolPartBase({ id: ev.id, name: ev.name }, p.tools.byName.get(ev.name), {}, 'streaming'));
 							break;
 						}
@@ -327,6 +375,7 @@ export async function runAgentLoop(p: LoopParams): Promise<StopReason> {
 							const c = calls.get(ev.id) ?? { id: ev.id, name: ev.name, argsText: '', finished: false, shown: false };
 							c.name = ev.name || c.name; c.input = ev.input; c.finished = true;
 							calls.set(ev.id, c);
+							reply.addCall(ev.id);
 							break;
 						}
 						case 'usage': hooks.onUsage({ inputTokens: ev.inputTokens, outputTokens: ev.outputTokens }); break;
@@ -341,15 +390,42 @@ export async function runAgentLoop(p: LoopParams): Promise<StopReason> {
 			if (!failure) { break; }
 
 			const info = describeError(failure, model.provider);
-			if (info.kind === 'context' && !forcedCompaction) {
-				forcedCompaction = true;
-				await manageContext(true);
+			const answered = !!reply.text || calls.size > 0;
+			// checked first: the message quotes the broken call, which can say anything
+			if (isMalformedCall(failure) && malformed < MAX_MALFORMED_RETRIES) {
+				malformed++;
+				cancelRows();
+				// what the user already read stays in the history, so the model goes on from it instead of saying it again
+				remind = !reply.text.trim();
+				if (!remind) {
+					push({ role: 'assistant', content: [{ type: 'text', text: reply.text }] });
+					push({ role: 'user', content: [{ type: 'text', text: MALFORMED_NOTE }] });
+					hooks.onTranscript();
+				}
+				emitted = false;
 				continue;
 			}
-			// OpenRouter refuses a request when the balance cannot cover the full max_tokens: ask for what it can afford, once
+			if (info.kind === 'context' && !isMalformedCall(failure) && !answered && contextRetries < MAX_CONTEXT_RETRIES) {
+				contextRetries++;
+				const said = statedLimits(info.message);
+				if (said.window) { limit = Math.min(limit, said.window); }
+				const size = said.prompt && !said.atLeast ? said.prompt : Math.max(promptSize(), said.prompt ?? 0);
+				// A shorter answer costs nothing, so the history is cut only when that would leave too little of
+				// an answer, or when the server gave no number and a shorter answer did not help.
+				if (!forcedCompaction && (limit - size < Math.min(wanted, limit / 8) || (!said.window && contextRetries > 1))) {
+					forcedCompaction = true;
+					if (await manageContext(true)) { continue; }
+					if (signal.aborted) { break; }
+				}
+				const less = smallerOutput(maxTokens, said);
+				if (less !== undefined) { roomCap = less; continue; }
+			}
+			// OpenRouter refuses a request when the balance cannot cover the full max_tokens, others when the model
+			// writes less than that: ask for the number they name, once
 			const afford = /can only afford ([\d,]+)/i.exec(info.message);
-			if (!emitted && afford && !affordRetried) {
-				const n = Math.floor(Number(afford[1].replace(/,/g, '')) * 0.95);
+			const most = afford ?? /supports at most ([\d,]+) (?:completion|output) tokens|max_tokens: [\d,]+ > ([\d,]+)/i.exec(info.message);
+			if (!emitted && most && !affordRetried) {
+				const n = Math.floor(Number((most[1] ?? most[2]).replace(/,/g, '')) * (afford ? 0.95 : 1));
 				if (n >= 256) { affordRetried = true; affordCap = n; continue; }
 			}
 			if (!emitted && attempt < 3 && (info.kind === 'rate' || info.kind === 'network') && isRetryable(failure)) {
@@ -361,43 +437,60 @@ export async function runAgentLoop(p: LoopParams): Promise<StopReason> {
 			break;
 		}
 
+		const text = reply.text;
 		if (signal.aborted) {
 			// keep what the user saw as model history, without half finished tool calls
 			if (text.trim()) { push({ role: 'assistant', content: [{ type: 'text', text }] }); }
-			for (const c of calls.values()) {
-				hooks.onToolPart({ type: 'tool', id: c.id, name: c.name, status: 'cancelled', title: c.name });
-			}
+			cancelRows();
 			hooks.onTranscript();
 			return 'aborted';
 		}
 		if (failure) {
 			// drop calls from the failed turn; keep any text the user already saw out of the model history
 			const info = describeError(failure, model.provider);
-			for (const c of calls.values()) {
-				hooks.onToolPart({ type: 'tool', id: c.id, name: c.name, status: 'cancelled', title: p.tools.byName.get(c.name)?.schema.name ?? c.name });
-			}
+			cancelRows();
 			if (text.trim()) { push({ role: 'assistant', content: [{ type: 'text', text }] }); hooks.onTranscript(); }
-			hooks.onError(info.message, info.action);
+			if (isMalformedCall(failure)) {
+				hooks.onError(`The model wrote a malformed tool call ${malformed + 1} times in a row, so the turn stopped. Try again, or pick another model. Details: ${capText(info.message, 300)}`, 'retry');
+			} else if (info.kind === 'context' && !text && !calls.size) {
+				const said = statedLimits(info.message);
+				hooks.onError(describeOverflow({
+					message: (failure as Error).message, window: limit, prompt: said.prompt && !said.atLeast ? said.prompt : Math.max(promptSize(), said.prompt ?? 0),
+					system: p.system, tools: p.tools.schemas, messages: transcriptMessages(transcript), ownServer: ['custom', 'lmstudio', 'ollama'].includes(model.provider),
+				}), 'retry');
+			} else {
+				hooks.onError(info.message, info.action);
+			}
+			return 'error';
+		}
+		if (stopReason === 'refusal') {
+			cancelRows();
+			withholdDeclined(transcript, p.turn);
+			hooks.onTranscript();
+			hooks.onError('The model declined to answer this message. Rephrase it, or switch to another model and try again.', 'retry');
 			return 'error';
 		}
 
+		// the call the output limit interrupted may never have been closed: it counts, so the model hears about it
+		const hitLimit = stopReason === 'max_tokens';
+		if (hitLimit) {
+			for (const c of calls.values()) { if (!c.finished) { c.input = c.argsText; c.finished = true; } }
+		}
 		const finished = [...calls.values()].filter(c => c.finished);
+		const cutOff = new Set(hitLimit ? finished.filter((c, i) => isCutOff(c, i === finished.length - 1, p.tools.byName.get(c.name))) : []);
 		for (const c of calls.values()) {
 			if (!c.finished) { hooks.onToolPart({ type: 'tool', id: c.id, name: c.name, status: 'cancelled', title: c.name }); }
 		}
-		const content: LLMContent[] = [];
-		// unsigned reasoning is kept too: DeepSeek and others need it back; Anthropic drops blocks without a signature
-		if (thinking || signature) { content.push({ type: 'thinking', text: thinking, ...(signature ? { signature } : {}) }); }
-		// a reply of only whitespace is not text; Anthropic rejects such a block for the rest of the chat
-		if (text.trim()) { content.push({ type: 'text', text }); }
-		for (const c of finished) { content.push({ type: 'tool_use', id: c.id, name: c.name, input: asArgs(c.input) ?? {} }); }
+		const content = reply.content(new Map(finished.map(c => [c.id, { type: 'tool_use', id: c.id, name: c.name, input: asArgs(c.input) ?? {} }])));
 
-		if (!text.trim() && !finished.length && thinking && !thinkingOff && stopReason !== 'error') {
-			thinkingOff = true;
-			continue;
-		}
-		if (!content.length) {
-			hooks.onError(stopReason === 'error' ? 'The model stream ended with an error.' : 'The model returned an empty response.', 'retry');
+		if (!text.trim() && !finished.length) {
+			if (reply.hasThinking && !thinkingOff && stopReason !== 'error') {
+				thinkingOff = true;
+				continue;
+			}
+			hooks.onError(stopReason === 'error' ? 'The model stream ended with an error.'
+				: hitLimit ? `The model used all ${maxTokens.toLocaleString('en-US')} tokens it had for this answer before it wrote any of it. Start a new chat, or pick a model with a larger context window.`
+				: 'The model returned an empty response.', 'retry');
 			return 'error';
 		}
 		push({ role: 'assistant', content });
@@ -427,9 +520,8 @@ export async function runAgentLoop(p: LoopParams): Promise<StopReason> {
 		// consecutive readonly calls run in parallel, mutating ones one at a time
 		const results = new Map<string, LLMContent>();
 		const runCall = async (c: PendingCall): Promise<void> => {
-			results.set(c.id, await executeCall(c));
+			results.set(c.id, cutOff.has(c) ? cutOffResult(p, c, maxTokens) : await executeToolCall(p, c, repeats, tracking, toolResultChars(limit)));
 		};
-		const executeCall = (c: PendingCall): Promise<LLMContent> => executeToolCall(p, c, recentCalls, tracking);
 		let i = 0;
 		while (i < finished.length) {
 			if (signal.aborted) { break; }
@@ -452,17 +544,36 @@ export async function runAgentLoop(p: LoopParams): Promise<StopReason> {
 		push({ role: 'user', content: blocks });
 		hooks.onTranscript();
 		if (signal.aborted) { return 'aborted'; }
+		if (repeats.stuck) {
+			hooks.onError(`The model kept sending the same ${repeats.stuck} call, so the turn was stopped. Tell it what to do differently, or pick another model.`);
+			return 'error';
+		}
+		cutOffs = cutOff.size ? cutOffs + 1 : 0;
+		if (cutOffs >= MAX_CUT_OFF) {
+			hooks.onError(`The model ran out of room in the middle of a tool call ${cutOffs} times in a row. It can write ${maxTokens.toLocaleString('en-US')} tokens per answer here. Ask for a smaller step, or pick another model.`);
+			return 'error';
+		}
 	}
 }
 
-async function executeToolCall(p: LoopParams, c: PendingCall, recent: string[], tracking: TurnTracking): Promise<LLMContent> {
+function failCall(p: LoopParams, c: PendingCall, message: string, title = `${c.name} failed`): LLMContent {
+	p.hooks.onToolPart({ type: 'tool', id: c.id, name: c.name, args: asArgs(c.input) ?? {}, status: 'error', title, output: message });
+	return { type: 'tool_result', toolUseId: c.id, content: message, isError: true };
+}
+
+function cutOffResult(p: LoopParams, c: PendingCall, maxTokens: number): LLMContent {
+	return failCall(p, c, `Your answer was cut off at ${maxTokens} tokens, so this call arrived incomplete and did not run. Do not send it again as it was. Work in smaller pieces: for a long file, write the first part with write_file and add the rest with several edit_file calls.`, `${c.name} was cut off`);
+}
+
+async function executeToolCall(p: LoopParams, c: PendingCall, repeats: RepeatGuard, tracking: TurnTracking, maxChars: number): Promise<LLMContent> {
 	const { hooks, signal } = p;
 	const tool = p.tools.byName.get(c.name);
 	const args = asArgs(c.input);
-	const fail = (message: string, title?: string): LLMContent => {
-		hooks.onToolPart({ type: 'tool', id: c.id, name: c.name, args: args ?? {}, status: 'error', title: title ?? `${c.name} failed`, output: message });
-		return { type: 'tool_result', toolUseId: c.id, content: message, isError: true };
-	};
+	const fail = (message: string, title?: string): LLMContent => failCall(p, c, message, title);
+	const times = repeats.add(c.name, args ?? c.input);
+	if (times >= BLOCK_FROM && !mayRepeat(c.name, args)) {
+		return fail(`You have now made this exact call ${times} times in a row, so it was not run again. Use the result you already have, or make a different call: another command, path, pattern or line range.`, `Skipped a repeated ${c.name} call`);
+	}
 	if (!tool) {
 		const available = [...p.tools.byName.keys()].join(', ');
 		return fail(`Unknown tool "${c.name}" in ${p.mode} mode. Available tools: ${available}.`, `Unknown tool ${c.name}`);
@@ -531,18 +642,15 @@ async function executeToolCall(p: LoopParams, c: PendingCall, recent: string[], 
 		return { type: 'tool_result', toolUseId: c.id, content: res.content, isError: true };
 	}
 	const status: ToolPart['status'] = res.isError ? 'error' : 'done';
-	let content = capText(res.content, MAX_TOOL_RESULT_CHARS);
+	let content = capText(res.content, maxChars);
 	let images = res.images;
 	if (images?.length && !p.model.supportsImages) {
 		content += '\n[Image omitted: the current model cannot view images.]';
 		images = undefined;
 	}
 	// nudge the model out of loops
-	const sig = `${c.name}:${JSON.stringify(args)}`;
-	recent.push(sig);
-	if (recent.length > 6) { recent.shift(); }
-	if (recent.length >= 3 && recent.slice(-3).every(s => s === sig) && !c.name.startsWith('todo')) {
-		content += '\n[Note: you have made this exact call 3 times in a row. Change your approach.]';
+	if (times >= 3 && !c.name.startsWith('todo')) {
+		content += `\n[Note: you have made this exact call ${times} times in a row. Change your approach.]`;
 	}
 	hooks.onToolPart({
 		...part, status, title: safeTitle(tool, args, status, res), durationMs,

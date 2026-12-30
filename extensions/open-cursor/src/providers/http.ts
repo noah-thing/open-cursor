@@ -23,6 +23,14 @@ const AUTH_403_RE = /invalid|unauthori[sz]ed|authentication|api[ _-]?key|bad cre
 /** A 429 that waiting will not fix: the quota is spent, not just busy. */
 export const QUOTA_RE = /insufficient_quota|daily (request |token )?limit|requests per day|per[ -]?day|billing (hard )?limit/i;
 
+// what Ollama, llama.cpp, LM Studio, Groq and Gemini say when the model's own tool call syntax was broken
+const MALFORMED_CALL_RE = /xml syntax error|expected element type|(error|fail(ed|ure)?( to)?|unable to) pars(e|ing) (the )?(tool|function)[ _-]?call|failed to call a function|tool_use_failed|tool call validation failed|(invalid|malformed|broken) (tool|function)[ _-]?call(?! id)/i;
+
+/** The model wrote a tool call its server could not read: asking again usually gets a well formed one. */
+export function isMalformedCall(e: unknown): boolean {
+	return e instanceof ProviderError && e.kind !== 'auth' && e.kind !== 'rate' && MALFORMED_CALL_RE.test(e.message);
+}
+
 export function errorKind(status: number, message: string): ProviderError['kind'] {
 	if (status === 401 || (status === 403 && AUTH_403_RE.test(message)) || AUTH_RE.test(message)) { return 'auth'; }
 	if (status === 429 || status === 529) { return 'rate'; }

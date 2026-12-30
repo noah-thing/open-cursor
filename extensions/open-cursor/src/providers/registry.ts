@@ -8,6 +8,7 @@ import type { ModelOption } from '../shared/protocol';
 import { CATALOG, ENV_KEYS, KEYLESS, LOCAL, PROVIDER_LABELS, guessModelInfo, modelId } from './catalog';
 import { createAdapter } from './factory';
 import { normalizeBase } from './http';
+import { ollamaLimits } from './ollama';
 import { FREE_AUTO_ID, FREE_CHAIN, FREE_MODELS, FREE_ONLY, isFreeModel } from './free';
 import { ProviderError, type ChatRequest, type FimRequest, type LLMProvider, type ModelInfo, type ProviderId, type StreamEvent } from './types';
 
@@ -170,10 +171,17 @@ class ProviderRegistry implements IProviderRegistry, vscode.Disposable {
 	getProvider(id: ProviderId): LLMProvider {
 		let a = this.adapters.get(id);
 		if (!a) {
-			a = createAdapter(id, { getKey: () => this.keyFor(id), baseUrl: this.baseUrl(id), numCtx: () => this.cfg('providers.ollama.numCtx', 16384) });
+			a = createAdapter(id, { getKey: () => this.keyFor(id), baseUrl: this.baseUrl(id), numCtx: () => this.numCtx() });
 			this.adapters.set(id, a);
 		}
 		return a;
+	}
+
+	private numCtx(): number { return this.cfg('providers.ollama.numCtx', 16384); }
+
+	/** Metadata for a model no listing described. Ollama drops the start of a prompt longer than num_ctx without a word, so its window is never guessed larger. */
+	private guess(provider: ProviderId, model: string, over: Partial<ModelInfo> = {}): ModelInfo {
+		return guessModelInfo(provider, model, provider === 'ollama' ? { ...ollamaLimits(this.numCtx()), ...over } : over);
 	}
 
 	private ensureStarted(): void {
@@ -213,8 +221,10 @@ class ProviderRegistry implements IProviderRegistry, vscode.Disposable {
 		let models: ModelInfo[] | undefined;
 		try {
 			models = await adapter.listModels(AbortSignal.timeout(timeout));
-		} catch {
-			if (LOCAL.has(id) && this.discovered.delete(id)) { this.all = undefined; this.emitter.fire(); }
+		} catch (e) {
+			// a local server that refuses the connection is off; one that is only slow keeps its models
+			const off = LOCAL.has(id) && e instanceof ProviderError && e.kind === 'network';
+			if (off && this.discovered.delete(id)) { this.all = undefined; this.emitter.fire(); }
 			return; // hosted: keep whatever is cached
 		}
 		if (id !== 'anthropic') { models.sort((a, b) => a.label.localeCompare(b.label)); }
@@ -252,8 +262,9 @@ class ProviderRegistry implements IProviderRegistry, vscode.Disposable {
 			if (!e || !(PROVIDERS as readonly string[]).includes(e.provider) || !e.model) { continue; }
 			const provider = e.provider as ProviderId;
 			const id = modelId(provider, e.model);
-			const base = map.get(id) ?? guessModelInfo(provider, e.model, provider === 'custom' ? { supportsFim: undefined } : {});
-			const ctx = e.contextWindow && e.contextWindow > 0 ? e.contextWindow : base.contextWindow;
+			const base = map.get(id) ?? this.guess(provider, e.model, provider === 'custom' ? { supportsFim: undefined } : {});
+			const asked = e.contextWindow && e.contextWindow > 0 ? e.contextWindow : base.contextWindow;
+			const ctx = provider === 'ollama' ? ollamaLimits(this.numCtx(), asked).contextWindow : asked;
 			map.set(id, { ...base, label: e.label || base.label, contextWindow: ctx, maxOutputTokens: Math.min(base.maxOutputTokens, ctx), custom: true });
 			if (e.baseUrl) { this.overrides.set(id, e.baseUrl); }
 		}
@@ -262,13 +273,15 @@ class ProviderRegistry implements IProviderRegistry, vscode.Disposable {
 		return this.all;
 	}
 
-	getModels(): ModelInfo[] {
+	getAllModels(): ModelInfo[] {
 		this.ensureStarted();
-		const enabled = this.cfg<string[]>('models.enabled', []);
-		const all = this.allModels();
-		if (!enabled.length) { return all; }
-		const set = new Set(enabled);
-		return all.filter(m => m.custom || set.has(m.id) || m.id === FREE_AUTO_ID);
+		return this.allModels();
+	}
+
+	getModels(): ModelInfo[] {
+		const hidden = new Set(this.cfg<string[]>('models.hidden', []));
+		const enabled = new Set(this.cfg<string[]>('models.enabled', []));
+		return this.getAllModels().filter(m => !hidden.has(m.id) && (!enabled.size || m.custom || enabled.has(m.id) || m.id === FREE_AUTO_ID));
 	}
 
 	getModel(id: string): ModelInfo | undefined {
@@ -279,7 +292,7 @@ class ProviderRegistry implements IProviderRegistry, vscode.Disposable {
 		// A model from an old chat that is no longer listed: still usable if the provider is known.
 		const slash = id.indexOf('/');
 		const provider = id.slice(0, slash) as ProviderId;
-		return slash > 0 && (PROVIDERS as readonly string[]).includes(provider) ? guessModelInfo(provider, id.slice(slash + 1)) : undefined;
+		return slash > 0 && (PROVIDERS as readonly string[]).includes(provider) ? this.guess(provider, id.slice(slash + 1)) : undefined;
 	}
 
 	getDefaultModel(purpose: 'chat' | 'inline' | 'tab'): ModelInfo | undefined {

@@ -6,9 +6,8 @@
 
 import * as vscode from 'vscode';
 import { spawn } from 'child_process';
-import { stripAnsi } from '../../context/html';
-import { tailLines } from '../tokens';
-import { cdLine, shellKind } from './shellSyntax';
+import { OutputBuffer } from './outputBuffer';
+import { cdLine, shellKind, windowsShellArgs } from './shellSyntax';
 
 export interface RunOptions {
 	readonly command: string;
@@ -30,6 +29,8 @@ export interface RunResult {
 
 const TERMINAL_NAME = 'OpenCursor';
 const SI_WAIT_MS = 3000;
+/** Commands in a row that waited for shell integration in vain before the next ones stop waiting. */
+const SI_MAX_MISSES = 2;
 const ENV = { PAGER: 'cat', GIT_PAGER: 'cat', GIT_TERMINAL_PROMPT: '0', NO_COLOR: '1', CI: '1' };
 
 function waitForShellIntegration(terminal: vscode.Terminal, ms: number): Promise<vscode.TerminalShellIntegration | undefined> {
@@ -50,8 +51,7 @@ export class TerminalRunner implements vscode.Disposable {
 	private terminal: vscode.Terminal | undefined;
 	private chain: Promise<unknown> = Promise.resolve();
 	private readonly disposables: vscode.Disposable[] = [];
-	/** Remember a failed shell integration wait so later runs do not pay 3s each time. */
-	private integrationBroken = false;
+	private misses = 0;
 
 	constructor() {
 		this.disposables.push(vscode.window.onDidCloseTerminal(t => {
@@ -68,19 +68,18 @@ export class TerminalRunner implements vscode.Disposable {
 
 	private async runNow(opts: RunOptions): Promise<RunResult> {
 		if (opts.signal.aborted) { return { output: '', timedOut: false, aborted: true, via: 'process' }; }
-		if (!this.integrationBroken && opts.cwd) {
+		// A shell that starts slowly (a heavy profile) keeps its terminal and is used as soon as it reports in,
+		// also after the waiting has stopped.
+		if (opts.cwd && (this.misses < SI_MAX_MISSES || this.terminal?.shellIntegration)) {
+			let ready: { terminal: vscode.Terminal; si: vscode.TerminalShellIntegration } | undefined;
 			try {
-				const t = this.getTerminal(opts.cwd);
-				const si = await waitForShellIntegration(t, this.terminal === t && t.shellIntegration ? 0 : SI_WAIT_MS);
-				if (si) {
-					return await this.runWithIntegration(t, si, opts);
-				}
-				this.integrationBroken = true;
-				t.dispose();
-				this.terminal = undefined;
-			} catch {
-				this.integrationBroken = true;
-			}
+				const terminal = this.getTerminal(opts.cwd);
+				const si = await waitForShellIntegration(terminal, SI_WAIT_MS);
+				if (si) { ready = { terminal, si }; }
+			} catch { /* no terminal: the process below runs it */ }
+			if (opts.signal.aborted) { return { output: '', timedOut: false, aborted: true, via: 'terminal' }; }
+			this.misses = ready ? 0 : this.misses + 1;
+			if (ready) { return this.runWithIntegration(ready.terminal, ready.si, opts); }
 		}
 		return this.runWithProcess(opts);
 	}
@@ -101,7 +100,7 @@ export class TerminalRunner implements vscode.Disposable {
 			line = cdLine(shellKind(shellPath), opts.cwd, opts.command);
 		}
 		const exec = si.executeCommand(line);
-		let output = '';
+		const output = new OutputBuffer(opts.onOutput);
 		const exited = new Promise<number | undefined>(resolve => {
 			const sub = vscode.window.onDidEndTerminalShellExecution(e => {
 				if (e.execution === exec) { sub.dispose(); resolve(e.exitCode); }
@@ -113,8 +112,7 @@ export class TerminalRunner implements vscode.Disposable {
 		const reader = (async () => {
 			try {
 				for await (const chunk of exec.read()) {
-					output += chunk;
-					opts.onOutput?.(tailLines(stripAnsi(output), 60, 6000));
+					output.add(chunk);
 				}
 			} catch {
 				// terminal disposed
@@ -137,26 +135,29 @@ export class TerminalRunner implements vscode.Disposable {
 				this.terminal = undefined;
 				terminal.dispose();
 			}
-			return { output: stripAnsi(output), timedOut: outcome.kind === 'timeout', aborted: outcome.kind === 'abort', exitCode: undefined, via: 'terminal' };
+			return { output: output.close(), timedOut: outcome.kind === 'timeout', aborted: outcome.kind === 'abort', exitCode: undefined, via: 'terminal' };
 		}
-		return { output: stripAnsi(output), exitCode: outcome.code, timedOut: false, aborted: false, via: 'terminal' };
+		return { output: output.close(), exitCode: outcome.code, timedOut: false, aborted: false, via: 'terminal' };
 	}
 
 	private runWithProcess(opts: RunOptions): Promise<RunResult> {
 		return new Promise(resolve => {
 			const win = process.platform === 'win32';
-			const shell = process.env.SHELL || '/bin/sh';
+			// on Windows the shell the prompt names, so PowerShell syntax does not reach cmd.exe
+			const shell = win ? vscode.env.shell || 'powershell.exe' : process.env.SHELL || '/bin/sh';
+			const { args, verbatim } = win ? windowsShellArgs(shell, opts.command) : { args: ['-l', '-c', opts.command], verbatim: false };
 			const child = win
-				? spawn(opts.command, { cwd: opts.cwd, shell: true, windowsHide: true, env: { ...process.env, ...ENV }, stdio: ['ignore', 'pipe', 'pipe'] })
-				: spawn(shell, ['-l', '-c', opts.command], { cwd: opts.cwd, env: { ...process.env, ...ENV }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
-			let output = '';
+				// CHERE_INVOKING keeps an MSYS2 or Cygwin login shell in the folder it was started in
+				? spawn(shell, args, { cwd: opts.cwd, windowsHide: true, windowsVerbatimArguments: verbatim, env: { ...process.env, ...ENV, CHERE_INVOKING: '1' }, stdio: ['ignore', 'pipe', 'pipe'] })
+				: spawn(shell, args, { cwd: opts.cwd, env: { ...process.env, ...ENV }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+			const output = new OutputBuffer(opts.onOutput);
 			let timedOut = false;
 			let aborted = false;
 			let settled = false;
 			const kill = () => {
 				const stop = (sig: NodeJS.Signals) => {
 					if (win) {
-						// child.kill() only ends cmd.exe; /T takes down what it started.
+						// child.kill() only ends the shell; /T takes down what it started.
 						if (child.pid) { spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => child.kill(sig)); }
 					} else if (child.pid) { process.kill(-child.pid, sig); } else { child.kill(sig); }
 				};
@@ -168,21 +169,18 @@ export class TerminalRunner implements vscode.Disposable {
 			const timer = setTimeout(() => { timedOut = true; kill(); }, opts.timeoutMs);
 			const onAbort = () => { aborted = true; kill(); };
 			opts.signal.addEventListener('abort', onAbort, { once: true });
-			const onData = (d: Buffer) => {
-				output += d.toString('utf8');
-				if (output.length > 400000) { output = output.slice(-200000); }
-				opts.onOutput?.(tailLines(stripAnsi(output), 60, 6000));
-			};
-			child.stdout?.on('data', onData);
-			child.stderr?.on('data', onData);
+			for (const stream of [child.stdout, child.stderr]) {
+				stream?.setEncoding('utf8');
+				stream?.on('data', (d: string) => output.add(d));
+			}
 			const finish = (code: number | null) => {
 				if (settled) { return; }
 				settled = true;
 				clearTimeout(timer);
 				opts.signal.removeEventListener('abort', onAbort);
-				resolve({ output: stripAnsi(output), exitCode: code ?? undefined, timedOut, aborted, via: 'process' });
+				resolve({ output: output.close(), exitCode: code ?? undefined, timedOut, aborted, via: 'process' });
 			};
-			child.on('error', err => { output += `\n${err.message}`; finish(-1); });
+			child.on('error', err => { output.add(`\n${err.message}`); finish(-1); });
 			child.on('close', code => finish(code));
 		});
 	}
@@ -198,12 +196,12 @@ export class TerminalRunner implements vscode.Disposable {
 			return { terminalName: name, initialOutput: '' };
 		}
 		const exec = si.executeCommand(command);
-		let out = '';
+		const out = new OutputBuffer();
 		const sample = (async () => {
-			try { for await (const c of exec.read()) { out += c; } } catch { /* closed */ }
+			try { for await (const c of exec.read()) { out.add(c); } } catch { /* closed */ }
 		})();
 		await Promise.race([sample, new Promise(r => setTimeout(r, 2500)), new Promise<void>(r => signal.addEventListener('abort', () => r(), { once: true }))]);
-		return { terminalName: name, initialOutput: stripAnsi(out) };
+		return { terminalName: name, initialOutput: out.close() };
 	}
 
 	/** Show a command the user asked to run (webview "run in terminal"). */

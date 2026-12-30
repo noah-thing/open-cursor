@@ -2,11 +2,9 @@
  *  OpenCursor. MIT License.
  *--------------------------------------------------------------------------------------------*/
 
-import * as vscode from 'vscode';
-import * as fs from 'fs';
-import * as nodePath from 'path';
 import { spawn } from 'child_process';
 import { primaryRoot } from '../../context/paths';
+import { findRipgrep } from '../../indexing/ripgrep';
 import { bool, clip, num, str, type ToolDef } from './types';
 import { msg, resolveForRead } from './fsutil';
 
@@ -15,24 +13,12 @@ interface Args {
 	output_mode?: 'content' | 'files_with_matches' | 'count'; context?: number; head_limit?: number; multiline?: boolean;
 }
 
-let rgPath: string | undefined;
-
-export function findRipgrep(): string {
-	if (rgPath) { return rgPath; }
-	const exe = process.platform === 'win32' ? 'rg.exe' : 'rg';
-	const root = vscode.env.appRoot;
-	const candidates = [
-		nodePath.join(root, 'node_modules', '@vscode', 'ripgrep', 'bin', exe),
-		nodePath.join(root, 'node_modules.asar.unpacked', '@vscode', 'ripgrep', 'bin', exe),
-	];
-	rgPath = candidates.find(c => { try { return fs.existsSync(c); } catch { return false; } }) ?? 'rg';
-	return rgPath;
-}
-
 export function runRipgrep(args: string[], cwd: string, signal: AbortSignal, maxLines: number): Promise<{ lines: string[]; code: number | null; stderr: string; truncated: boolean }> {
 	return new Promise((resolve, reject) => {
 		if (signal.aborted) { reject(new Error('aborted')); return; }
-		const child = spawn(findRipgrep(), args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+		const rg = findRipgrep();
+		if (!rg) { reject(new Error('ENOENT: rg')); return; }
+		const child = spawn(rg, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
 		const lines: string[] = [];
 		let buf = '';
 		let stderr = '';
@@ -115,7 +101,7 @@ export const grep: ToolDef<Args> = {
 				return { content: `ripgrep error: ${r.stderr.trim() || `exit ${r.code}`}`, isError: true };
 			}
 			if (!r.lines.length) { return { content: 'No matches found.', output: '0 matches' }; }
-			const cleaned = r.lines.map(l => l.replace(/^\.\//, ''));
+			const cleaned = r.lines.map(l => l.replace(/^\.[\\/]/, '').replace(/\r$/, ''));
 			let out = cleaned.join('\n');
 			if (r.truncated) { out += `\n[Output limited to ${limit} lines. Narrow the pattern or path, or raise head_limit.]`; }
 			const n = mode === 'content' ? cleaned.filter(l => /^.+?:\d+:/.test(l)).length : cleaned.length;

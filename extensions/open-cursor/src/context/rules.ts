@@ -5,7 +5,7 @@
 import * as vscode from 'vscode';
 import * as nodePath from 'path';
 import { firstLine, globsMatch, parseFrontmatter } from './frontmatter';
-import { homeDir, normaliseToRelative, toDisplayPath, workspaceRoots } from './paths';
+import { homeDir, normaliseToRelative, ownerOf, toDisplayPath, workspaceRoots } from './paths';
 
 export type RuleKind = 'always' | 'glob' | 'agent' | 'manual' | 'instructions' | 'user';
 
@@ -219,18 +219,20 @@ export class RulesStore implements vscode.Disposable {
 		if (!roots.length) {
 			return [];
 		}
-		const dirs = new Set<string>();
+		const dirs = new Map<string, Set<vscode.Uri>>();
 		for (const f of files) {
-			const rel = normaliseToRelative(f);
+			const { root, rel } = ownerOf(f);
 			let dir = nodePath.posix.dirname(rel);
 			while (dir && dir !== '.' && dir !== '/' && !dir.startsWith('..')) {
-				dirs.add(dir);
+				const owners = dirs.get(dir) ?? new Set();
+				for (const r of root ? [root] : roots) { owners.add(r); }
+				dirs.set(dir, owners);
 				dir = nodePath.posix.dirname(dir);
 			}
 		}
 		const out: RuleEntry[] = [];
-		for (const dir of [...dirs].sort((a, b) => a.length - b.length)) {
-			for (const root of roots) {
+		for (const [dir, owners] of [...dirs].sort((a, b) => a[0].length - b[0].length)) {
+			for (const root of owners) {
 				const uri = vscode.Uri.joinPath(root, dir, 'AGENTS.md');
 				const key = uri.toString();
 				let p = this.nested.get(key);

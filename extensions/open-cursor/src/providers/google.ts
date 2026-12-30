@@ -147,7 +147,7 @@ export async function* parseGeminiStream(events: AsyncIterable<SseEvent>): Async
 	if (finish && BAD_FINISH.has(finish)) {
 		throw new ProviderError(finish === 'MALFORMED_FUNCTION_CALL' ? 'Gemini produced a broken tool call. Try again, or pick another model.' : `Gemini stopped the reply (${finish}). Rephrase the request or try another model.`, 'google', undefined, 'other');
 	}
-	yield { type: 'done', stopReason: calls ? 'tool_use' : finish === 'MAX_TOKENS' ? 'max_tokens' : finish && finish !== 'STOP' ? 'stop' : 'end_turn' };
+	yield { type: 'done', stopReason: finish === 'MAX_TOKENS' ? 'max_tokens' : calls ? 'tool_use' : finish && finish !== 'STOP' ? 'stop' : 'end_turn' };
 }
 
 export class GoogleProvider implements LLMProvider {

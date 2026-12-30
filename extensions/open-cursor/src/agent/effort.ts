@@ -37,10 +37,10 @@ export function claudeEffortArgs(e: Effort | undefined): string[] {
 	return ['--effort', e === 'off' ? 'low' : e];
 }
 
-/** Codex's model_reasoning_effort. Max is its xhigh, Off its minimal. */
+/** Codex's model_reasoning_effort. Max is its xhigh, Off its low: current models no longer list minimal. */
 export function codexEffortArgs(e: Effort | undefined): string[] {
 	if (!e || e === 'auto') { return []; }
-	const level = e === 'off' ? 'minimal' : e === 'max' ? 'xhigh' : e;
+	const level = e === 'off' ? 'low' : e === 'max' ? 'xhigh' : e;
 	return ['-c', `model_reasoning_effort="${level}"`];
 }
 

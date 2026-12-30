@@ -5,13 +5,13 @@
 
 import assert from 'node:assert/strict';
 import { buildAnthropicBody, parseAnthropicStream } from './anthropic';
-import { errorKind, linesOf, messageOf, normalizeBase, parseSse, type SseEvent } from './http';
+import { errorKind, isMalformedCall, linesOf, messageOf, normalizeBase, parseSse, type SseEvent } from './http';
 import { remapToolIds } from './toolIds';
 import { FREE_CHAIN, FREE_MODELS } from './free';
 import { buildGeminiBody, parseGeminiStream, sanitizeSchema } from './google';
 import { OpenAICompatibleProvider, ThinkSplitter, buildOpenAIBody, parseOpenAIStream } from './openai';
-import { buildOllamaBody, parseOllamaStream } from './ollama';
-import { ANTHROPIC_MODELS, isChatModelId } from './catalog';
+import { OllamaProvider, buildOllamaBody, ollamaLimits, parseOllamaStream } from './ollama';
+import { ANTHROPIC_MODELS, guessModelInfo, isChatModelId } from './catalog';
 import { ProviderError, type ChatRequest, type StreamEvent } from './types';
 
 async function collect<T>(it: AsyncIterable<T>): Promise<T[]> { const o: T[] = []; for await (const x of it) { o.push(x); } return o; }
@@ -156,6 +156,111 @@ test('openai: tool call whose name arrives without id gets a generated id', asyn
 	const c = e.find(x => x.type === 'tool_call') as Extract<StreamEvent, { type: 'tool_call' }>;
 	assert.equal(c.name, 'f'); assert.deepEqual(c.input, { a: 1 }); assert.ok(c.id.startsWith('call_'));
 	assert.deepEqual(e.at(-1), { type: 'done', stopReason: 'tool_use' });
+});
+
+test('a tool call cut off by the output limit is reported as max_tokens', async () => {
+	const body = ev({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c', function: { name: 'write_file', arguments: '{"path":"a","content":"ha' } }] } }] }) + ev({ choices: [{ delta: {}, finish_reason: 'length' }] });
+	const e = await collect(parseOpenAIStream(sse(body), { provider: 'custom' }));
+	assert.deepEqual(e.at(-1), { type: 'done', stopReason: 'max_tokens' });
+	assert.equal((e.at(-2) as { input: unknown }).input, '{"path":"a","content":"ha');
+	const o = await collect(parseOllamaStream(linesOf(JSON.stringify({ message: { tool_calls: [{ function: { name: 'f', arguments: {} } }] } }) + '\n' + JSON.stringify({ done: true, done_reason: 'length' }))));
+	assert.deepEqual(o.at(-1), { type: 'done', stopReason: 'max_tokens' });
+});
+
+test('a declined request is a refusal, not an empty reply', async () => {
+	const a = await collect(parseAnthropicStream(sse(ev({ type: 'message_delta', delta: { stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'cyber' } }, usage: { output_tokens: 1 } }))));
+	assert.deepEqual(a.at(-1), { type: 'done', stopReason: 'refusal' });
+	const o = await collect(parseOpenAIStream(sse(ev({ choices: [{ delta: { refusal: "I can't help" } }] }) + ev({ choices: [{ delta: { refusal: ' with that.' }, finish_reason: 'stop' }] })), { provider: 'openai' }));
+	assert.deepEqual(o, [{ type: 'text', text: "I can't help" }, { type: 'text', text: ' with that.' }, { type: 'done', stopReason: 'refusal' }]);
+	const f = await collect(parseOpenAIStream(sse(ev({ choices: [{ delta: { refusal: null }, finish_reason: 'content_filter' }] })), { provider: 'openai' }));
+	assert.deepEqual(f, [{ type: 'done', stopReason: 'refusal' }]);
+});
+
+test('anthropic: thinking blocks the API will not take back are left out, once and for all', async () => {
+	const realFetch = globalThis.fetch;
+	const bodies: { messages: { content: { type: string }[] }[]; thinking?: unknown }[] = [];
+	let refuse = "messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation.";
+	globalThis.fetch = (async (_u: string, init: RequestInit) => {
+		const b = JSON.parse(String(init.body));
+		bodies.push(b);
+		if (b.messages.some((m: { content: { type: string }[] }) => m.content.some(c => /thinking/.test(c.type)))) { return new Response(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: refuse } }), { status: 400 }); }
+		return new Response(ev({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } }), { status: 200 });
+	}) as typeof fetch;
+	try {
+		const { AnthropicProvider } = await import('./anthropic');
+		const p = new AnthropicProvider({ getKey: () => 'k' });
+		const messages: ChatRequest['messages'] = [
+			{ role: 'user', content: [{ type: 'text', text: 'go' }] },
+			{ role: 'assistant', content: [{ type: 'thinking', text: 'two merged', signature: 'LAST' }, { type: 'thinking', text: '', signature: 'redacted:R' }, { type: 'tool_use', id: 't1', name: 'a', input: {} }] },
+			{ role: 'user', content: [{ type: 'tool_result', toolUseId: 't1', content: 'ok' }] },
+		];
+		assert.deepEqual((await collect(p.stream(baseReq({ thinking: true, messages })))).at(-1), { type: 'done', stopReason: 'end_turn' });
+		assert.equal(bodies.length, 2);
+		assert.deepEqual(bodies[1].messages[1].content.map(c => c.type), ['tool_use']);
+		assert.equal(messages[1].content.length, 3, 'the chat itself is not changed');
+		await collect(p.stream(baseReq({ thinking: true, messages })));
+		assert.equal(bodies.length, 3, 'the next request leaves them out at once');
+		refuse = 'messages: something else is wrong';
+		await assert.rejects(collect(p.stream(baseReq({ messages: [messages[0], { role: 'assistant', content: [{ type: 'thinking', text: 'x', signature: 'S' }, { type: 'text', text: 'y' }] }, messages[0]] }))), /something else/);
+		assert.equal(bodies.length, 4, 'other errors are not retried');
+	} finally { globalThis.fetch = realFetch; }
+});
+
+test('malformed tool calls are told apart from other errors', async () => {
+	const bad = (m: string, status?: number) => isMalformedCall(new ProviderError(m, 'ollama', status, errorKind(status ?? 0, m)));
+	for (const m of [
+		'expected element type <function> but have <parameter>',
+		'500: XML syntax error on line 4: element <parameter> closed by </function>',
+		`500: error parsing tool call: raw='{"a":', err=unexpected end of JSON input`,
+		"400: Failed to call a function. Please adjust your prompt. See 'failed_generation' for more details.",
+		'500: Failed to parse tool call arguments as JSON: [json.exception.parse_error.101]',
+		'Gemini produced a broken tool call. Try again, or pick another model.',
+	]) { assert.ok(bad(m), m); }
+	for (const m of ['400: Invalid tool call id: must be 9 characters', '500: model runner has unexpectedly stopped', '404: model not found', '400: tools is not supported by this model']) { assert.ok(!bad(m), m); }
+	assert.ok(!isMalformedCall(new Error('XML syntax error')));
+});
+
+test('a context error inside a stream without a status is still a context error', async () => {
+	const body = ev({ error: { message: 'Trying to keep the first 9000 tokens when context the overflows. However, the model is loaded with context length of only 4096 tokens.' } });
+	await assert.rejects(collect(parseOpenAIStream(sse(body), { provider: 'lmstudio' })), (e: ProviderError) => e.kind === 'context');
+	await assert.rejects(collect(parseOpenAIStream(sse(ev({ error: { message: 'boom' } })), { provider: 'lmstudio' })), (e: ProviderError) => e.kind === 'other' && e.status === 500);
+});
+
+test('older OpenAI models get the limits they accept', async () => {
+	const limits = (m: string) => { const i = guessModelInfo('openai', m); return [i.contextWindow, i.maxOutputTokens]; };
+	assert.deepEqual(limits('gpt-4-turbo'), [128_000, 4_096]);
+	assert.deepEqual(limits('gpt-4-turbo-2024-04-09'), [128_000, 4_096]);
+	assert.deepEqual(limits('gpt-4-0125-preview'), [128_000, 4_096]);
+	assert.deepEqual(limits('gpt-4'), [8_192, 8_192]);
+	assert.deepEqual(limits('gpt-4-0613'), [8_192, 8_192]);
+	assert.deepEqual(limits('gpt-3.5-turbo-0125'), [16_385, 4_096]);
+	assert.deepEqual(limits('gpt-4o'), [128_000, 16_384]);
+	assert.deepEqual(limits('gpt-4.1'), [1_047_576, 32_768]);
+	assert.deepEqual(limits('gpt-5'), [400_000, 128_000]);
+});
+
+test('ollama: one model that will not describe itself does not cost the list', async () => {
+	const realFetch = globalThis.fetch;
+	let slow = false;
+	globalThis.fetch = (async (url: string, init: RequestInit) => {
+		if (String(url).endsWith('/api/tags')) { return new Response(JSON.stringify({ models: [{ model: 'good' }, { model: 'stuck' }, { model: 'nomic-embed-text' }] })); }
+		const name = JSON.parse(String(init.body)).model;
+		if (slow || name !== 'good') { return new Promise<Response>((_, reject) => init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true })); }
+		return new Response(JSON.stringify({ capabilities: ['completion', 'tools', 'thinking'], model_info: { 'x.context_length': 8192 } }));
+	}) as typeof fetch;
+	// AbortSignal.timeout does not keep plain node alive
+	const alive = setInterval(() => undefined, 100);
+	try {
+		const p = new OllamaProvider({ numCtx: () => 16_384 });
+		const first = await p.listModels(AbortSignal.timeout(1500));
+		assert.deepEqual(first.map(m => [m.model, m.contextWindow, m.supportsThinking]), [['good', 8192, true], ['stuck', 16_384, false]]);
+		slow = true;
+		const again = await p.listModels(AbortSignal.timeout(1500));
+		assert.deepEqual(again.map(m => [m.model, m.contextWindow, m.supportsThinking]), [['good', 8192, true], ['stuck', 16_384, false]], 'what was known stays');
+	} finally { clearInterval(alive); globalThis.fetch = realFetch; }
+	assert.deepEqual(ollamaLimits(16_384), { contextWindow: 16_384, maxOutputTokens: 8_192 });
+	assert.deepEqual(ollamaLimits(0), { contextWindow: 32_768, maxOutputTokens: 8_192 });
+	assert.deepEqual(ollamaLimits(4_096, 131_072), { contextWindow: 4_096, maxOutputTokens: 4_096 });
 });
 
 test('think tags split across chunks', async () => {
