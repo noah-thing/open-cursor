@@ -130,10 +130,20 @@ class HunkWidget implements IOverlayWidget {
 		this._editor.addOverlayWidget(this);
 	}
 
-	layout(afterLineNumber: number, removedHeightPx: number): void {
-		const { contentLeft, contentWidth, verticalScrollbarWidth } = this._editor.getLayoutInfo();
-		const lineHeight = this._editor.getOption(EditorOption.lineHeight);
-		const top = (afterLineNumber === 0 ? 0 : this._editor.getTopForLineNumber(afterLineNumber) + lineHeight) - removedHeightPx - this._editor.getScrollTop();
+	/** The removed lines are a view zone after `afterLineNumber`, and the added lines follow it. */
+	layout(afterLineNumber: number, addedCount: number, removedHeightPx: number): void {
+		const { contentLeft, contentWidth, verticalScrollbarWidth, height } = this._editor.getLayoutInfo();
+		const scrollTop = this._editor.getScrollTop();
+		// measured up from the next line, since other zones such as the Cmd+K box sit above the removed lines
+		const last = this._editor.getModel()?.getLineCount() ?? 0;
+		const top = (afterLineNumber < last ? this._editor.getTopForLineNumber(afterLineNumber + 1) - removedHeightPx : this._editor.getBottomForLineNumber(afterLineNumber)) - scrollTop;
+		const bottom = addedCount > 0 ? this._editor.getBottomForLineNumber(afterLineNumber + addedCount) - scrollTop : top + removedHeightPx;
+		// a widget without a position is still drawn, so one that belongs to a hunk out of view has to be hidden
+		const visible = bottom > 0 && top < height;
+		this._domNode.style.display = visible ? '' : 'none';
+		if (!visible) {
+			return;
+		}
 		this._position = {
 			preference: {
 				top: Math.max(0, top - 22),
@@ -301,10 +311,12 @@ export class OpenCursorDiffContribution extends Disposable implements IEditorCon
 		});
 		this._decorations.set(decorations);
 
-		const layoutWidgets = () => placed.forEach(p => p.widget.layout(p.afterLine, p.removedPx));
+		const layoutWidgets = () => placed.forEach(p => p.widget.layout(p.afterLine, p.hunk.addedCount, p.removedPx));
 		layoutWidgets();
 		this._renderStore.add(this._editor.onDidScrollChange(layoutWidgets));
 		this._renderStore.add(this._editor.onDidLayoutChange(layoutWidgets));
+		// the Cmd+K box opening above a hunk moves it
+		this._renderStore.add(this._editor.onDidChangeViewZones(layoutWidgets));
 
 		const bar = new ReviewBarWidget(this._editor, model.uri, this._commandService, this._keybindingService);
 		bar.update(state);
