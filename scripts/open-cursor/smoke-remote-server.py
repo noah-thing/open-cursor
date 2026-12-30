@@ -42,7 +42,7 @@ class Handler(BaseHTTPRequestHandler):
         asked = json.dumps([m for m in messages if m['role'] == 'user'])
         if not tools:
             delta = {'role': 'assistant', 'content': INLINE if 'inline-probe' in asked else 'Probe chat'}
-        elif messages[-1]['role'] == 'tool' or 'drop-probe' in asked:
+        elif any(m['role'] == 'tool' for m in messages) or 'drop-probe' in asked:
             print('dropped file reached the model:', 'dropped-content-42' in asked, flush=True)
             delta = {'role': 'assistant', 'content': 'Done.'}
         else:

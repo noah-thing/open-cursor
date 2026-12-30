@@ -69,7 +69,9 @@
 }
 .monaco-editor .oc-review-icon:hover { background: var(--vscode-toolbar-hoverBackground); color: var(--vscode-foreground); }
 .monaco-editor .oc-review-counter { font-variant-numeric: tabular-nums; min-width: 34px; text-align: center; }
-.monaco-editor .oc-review-hunks { color: var(--vscode-descriptionForeground); margin-right: 4px; }
+.monaco-editor .oc-review-hunks { color: var(--vscode-descriptionForeground); margin-right: 4px; white-space: nowrap; }
+.monaco-editor .oc-review-bar.oc-narrow .oc-review-key,
+.monaco-editor .oc-review-bar.oc-narrow .oc-review-hunks { display: none; }
 
 /* Cmd+K prompt box */
 .monaco-editor .oc-inline-zone .zone-widget-container { overflow: visible; }

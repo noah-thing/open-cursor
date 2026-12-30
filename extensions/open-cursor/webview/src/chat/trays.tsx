@@ -142,8 +142,8 @@ export const ReviewBar = memo(function ReviewBar({ files, chatId }: { readonly f
 				<button type="button" className="oc-tray-head" onClick={() => setOpen(o => !o)} aria-expanded={open}>
 					<Icon name="chevronRight" size={12} className={'oc-chev' + (open ? ' is-open' : '')} />
 					<span className="oc-tray-title">{files.length} {files.length === 1 ? 'file' : 'files'}</span>
-					<span className="oc-added">+{added}</span>
-					<span className="oc-removed">&minus;{removed}</span>
+					{added || !removed ? <span className="oc-added">+{added}</span> : null}
+					{removed ? <span className="oc-removed">&minus;{removed}</span> : null}
 				</button>
 				<span className="oc-review-actions">
 					<button type="button" className="oc-btn is-ghost" onClick={() => post({ type: 'rejectAll', chatId })} title="Undo all pending changes">Undo all</button>

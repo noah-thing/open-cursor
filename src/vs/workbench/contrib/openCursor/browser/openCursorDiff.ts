@@ -187,9 +187,9 @@ class ReviewBarWidget implements IOverlayWidget {
 		next.textContent = '›';
 		this._hunks = append(this._domNode, $('span.oc-review-hunks'));
 		const undo = append(this._domNode, $('button.oc-review-btn.oc-undo'));
-		undo.textContent = labelWithKey('Undo File', keybindingService, 'openCursor.diff.rejectFile');
+		setLabelWithKey(undo, 'Undo File', keybindingService, 'openCursor.diff.rejectFile');
 		const keep = append(this._domNode, $('button.oc-review-btn.oc-keep'));
-		keep.textContent = labelWithKey('Keep File', keybindingService, 'openCursor.diff.acceptFile');
+		setLabelWithKey(keep, 'Keep File', keybindingService, 'openCursor.diff.acceptFile');
 		const run = (id: string, ...args: unknown[]) => (e: MouseEvent) => {
 			e.preventDefault();
 			commandService.executeCommand(id, ...args);
@@ -211,6 +211,9 @@ class ReviewBarWidget implements IOverlayWidget {
 	getDomNode() { return this._domNode; }
 	getPosition(): IOverlayWidgetPosition | null {
 		const { width, height } = this._editor.getLayoutInfo();
+		// a small editor shows the buttons without their shortcuts
+		this._domNode.classList.remove('oc-narrow');
+		this._domNode.classList.toggle('oc-narrow', this._domNode.offsetWidth > width - 24);
 		const w = this._domNode.offsetWidth || 360;
 		return { preference: { top: height - 52, left: Math.max(8, (width - w) / 2) }, stackOrdinal: 3 };
 	}
@@ -218,6 +221,15 @@ class ReviewBarWidget implements IOverlayWidget {
 	dispose(): void {
 		this._store.dispose();
 		this._editor.removeOverlayWidget(this);
+	}
+}
+
+function setLabelWithKey(button: HTMLElement, label: string, keybindingService: IKeybindingService, commandId: string): void {
+	const key = keybindingService.lookupKeybinding(commandId)?.getLabel();
+	button.textContent = label;
+	if (key) {
+		append(button, $('span.oc-review-key')).textContent = ` ${key}`;
+		button.title = `${label} (${key})`;
 	}
 }
 
@@ -322,6 +334,7 @@ export class OpenCursorDiffContribution extends Disposable implements IEditorCon
 		const bar = new ReviewBarWidget(this._editor, model.uri, this._commandService, this._keybindingService);
 		bar.update(state);
 		this._renderStore.add(bar);
+		this._renderStore.add(this._editor.onDidLayoutChange(() => this._editor.layoutOverlayWidget(bar)));
 	}
 
 	/** Renders original lines with real syntax colours through a throwaway text model. */

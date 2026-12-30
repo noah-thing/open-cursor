@@ -403,7 +403,7 @@ button.oc-tray-head:hover { color: var(--oc-fg); }
 .oc-queue-item:hover .oc-queue-x, .oc-queue-x:focus-visible { opacity: 1; }
 
 .oc-review-head { display: flex; align-items: center; gap: 4px; padding-right: 6px; }
-.oc-review-head .oc-tray-head { flex: 1 1 auto; width: auto; min-width: 0; }
+.oc-review-head .oc-tray-head { flex: 1 1 auto; width: auto; min-width: 0; overflow: hidden; }
 .oc-review-actions { display: flex; align-items: center; gap: 4px; flex: none; }
 .oc-review-file { display: flex; align-items: center; gap: 2px; border-radius: 6px; padding-right: 2px; }
 .oc-review-file:hover { background: var(--oc-ink-6); }
