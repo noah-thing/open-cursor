@@ -539,7 +539,7 @@ registerAction2(class extends Action2 {
 		super({
 			id: 'agentsVoice.simulateConnection',
 			title: nls.localize2('agentsVoice.simulateConnection', "Voice: Simulate Connection (Dev)"),
-			f1: true,
+			f1: false,
 		});
 	}
 	async run(accessor: ServicesAccessor): Promise<void> {
@@ -555,7 +555,7 @@ registerAction2(class extends Action2 {
 		super({
 			id: 'agentsVoice.resetOnboarding',
 			title: nls.localize2('resetAgentsVoiceOnboarding', "Voice: Reset Onboarding"),
-			f1: true,
+			f1: false,
 		});
 	}
 	async run(accessor: ServicesAccessor): Promise<void> {

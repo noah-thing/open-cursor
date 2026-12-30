@@ -219,7 +219,7 @@ export function registerVoiceInputModeSimulateActions(): void {
 					title: { value: `Voice Input Mode: Prototype Walkthrough \u2014 ${label}`, original: `Voice Input Mode: Prototype Walkthrough \u2014 ${label}` },
 					category: { value: 'Developer', original: 'Developer' },
 					precondition: IsDevelopmentContext,
-					f1: true,
+					f1: false,
 				});
 			}
 			run(accessor: ServicesAccessor): void {
@@ -236,7 +236,7 @@ export function registerVoiceInputModeSimulateActions(): void {
 				title: { value: 'Voice Input Mode: Prototype Step (Next State)', original: 'Voice Input Mode: Prototype Step (Next State)' },
 				category: { value: 'Developer', original: 'Developer' },
 				precondition: IsDevelopmentContext,
-				f1: true,
+				f1: false,
 			});
 		}
 		run(accessor: ServicesAccessor): void {
@@ -252,7 +252,7 @@ export function registerVoiceInputModeSimulateActions(): void {
 				title: { value: 'Voice Input Mode: Simulate \u2014 Clear', original: 'Voice Input Mode: Simulate \u2014 Clear' },
 				category: { value: 'Developer', original: 'Developer' },
 				precondition: IsDevelopmentContext,
-				f1: true,
+				f1: false,
 			});
 		}
 		run(accessor: ServicesAccessor): void {
@@ -269,7 +269,7 @@ export function registerVoiceInputModeSimulateActions(): void {
 					title: { value: `Voice Input Mode: Simulate \u2014 ${label}`, original: `Voice Input Mode: Simulate \u2014 ${label}` },
 					category: { value: 'Developer', original: 'Developer' },
 					precondition: IsDevelopmentContext,
-					f1: true,
+					f1: false,
 				});
 			}
 			run(accessor: ServicesAccessor): void {
