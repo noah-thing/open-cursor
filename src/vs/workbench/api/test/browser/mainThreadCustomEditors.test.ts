@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { timeout } from '../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { CancellationError, errorHandler, setUnexpectedErrorHandler } from '../../../../base/common/errors.js';
@@ -24,6 +24,7 @@ import { TestThemeService } from '../../../../platform/theme/test/common/testThe
 import { IUndoRedoService } from '../../../../platform/undoRedo/common/undoRedo.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { createTextModel } from '../../../../editor/test/common/testTextModel.js';
+import { SymbolKind } from '../../../../editor/common/languages.js';
 import { IResolvedTextEditorModel, ITextModelService } from '../../../../editor/common/services/resolverService.js';
 import { CustomEditorDiffInput } from '../../../contrib/customEditor/browser/customEditorDiffInput.js';
 import { CustomEditorInput } from '../../../contrib/customEditor/browser/customEditorInput.js';
@@ -86,6 +87,7 @@ suite('MainThreadCustomEditors', () => {
 		capabilities?: CustomEditorProviderCapabilities;
 		textEditor?: boolean;
 		resolveNavigation?: (handle: string, token: CancellationToken) => Promise<{ selection: undefined } | undefined>;
+		resolveOutline?: (handle: string, token: CancellationToken) => Promise<boolean>;
 	}) {
 		const calls: string[] = [];
 		const handles: string[] = [];
@@ -121,6 +123,10 @@ suite('MainThreadCustomEditors', () => {
 
 			override $disposeCustomTextEditorNavigation(handle: string): void {
 				calls.push(`disposeNavigation(${handleName(handle)})`);
+			}
+
+			override $resolveCustomEditorOutline(handle: string, _viewType: string, _resource: UriComponents, token: CancellationToken) {
+				return extHost.resolveOutline?.(handle, token) ?? Promise.resolve(false);
 			}
 		};
 
@@ -171,7 +177,16 @@ suite('MainThreadCustomEditors', () => {
 		instantiationService.stub(IEditorService, { activeEditor: undefined });
 		instantiationService.stub(IUriIdentityService, { asCanonicalUri: (uri: URI) => uri });
 		instantiationService.stub(IUntitledTextEditorService, { get: () => undefined });
-		instantiationService.stub(IFileService, { onDidFilesChange: Event.None, onDidChangeFileSystemProviderRegistrations: Event.None, onDidChangeFileSystemProviderCapabilities: Event.None });
+		const copies: string[] = [];
+		instantiationService.stub(IFileService, {
+			onDidFilesChange: Event.None,
+			onDidChangeFileSystemProviderRegistrations: Event.None,
+			onDidChangeFileSystemProviderCapabilities: Event.None,
+			copy: async (source: URI, target: URI, overwrite?: boolean) => {
+				copies.push(`copy(${source.path}, ${target.path}, overwrite: ${overwrite})`);
+				return undefined!;
+			},
+		});
 		instantiationService.stub(ILabelService, { onDidChangeFormatters: Event.None, getUriLabel: (uri: URI) => uri.path });
 		instantiationService.stub(IThemeService, new TestThemeService());
 		instantiationService.stub(IFilesConfigurationService, { onDidChangeReadonly: Event.None, isReadonly: () => false });
@@ -239,7 +254,7 @@ suite('MainThreadCustomEditors', () => {
 			return { input };
 		}
 
-		return { calls, models, resolvers, createInput, createDiffInput, customEditors, outlineChanges: () => outlineChanges };
+		return { calls, copies, models, resolvers, createInput, createDiffInput, customEditors, outlineChanges: () => outlineChanges };
 	}
 
 	test('custom text navigation resolves only after its editor and invalidates Outline capability on disposal', async () => {
@@ -262,6 +277,23 @@ suite('MainThreadCustomEditors', () => {
 		assert.deepStrictEqual(unexpectedErrors, []);
 	});
 
+	test('only custom text editors restore documents independently of retained webviews', async () => {
+		const text = createCustomEditors({ createCustomDocument: async () => ({ editable: false }), textEditor: true });
+		const textInput = text.createInput().input;
+		await textInput.resolve();
+		const binary = createCustomEditors({ createCustomDocument: async () => ({ editable: false }) });
+		const binaryInput = binary.createInput().input;
+		await binaryInput.resolve();
+		assert.deepStrictEqual({
+			text: textInput.webview.options.canRestoreOnRestart,
+			binary: binaryInput.webview.options.canRestoreOnRestart,
+		}, { text: true, binary: false });
+		textInput.dispose();
+		binaryInput.dispose();
+		await timeout(0);
+		assert.deepStrictEqual(unexpectedErrors, []);
+	});
+
 	test('unregistering a text provider removes navigation from still-open panels', async () => {
 		const fixture = createCustomEditors({ createCustomDocument: async () => ({ editable: false }), textEditor: true, capabilities: { supportsNavigation: true } });
 		const first = fixture.createInput().input;
@@ -277,24 +309,22 @@ suite('MainThreadCustomEditors', () => {
 	});
 
 	test('navigation resolution is canceled when its panel closes before completion', async () => {
-		let pendingToken: CancellationToken | undefined;
-		let complete: (() => void) | undefined;
+		const navigationRequested = new DeferredPromise<CancellationToken>();
+		const navigation = new DeferredPromise<{ selection: undefined }>();
 		const fixture = createCustomEditors({
 			createCustomDocument: async () => ({ editable: false }), textEditor: true, capabilities: { supportsNavigation: true },
 			resolveNavigation: (_handle, token) => {
-				pendingToken = token;
-				return new Promise(resolve => { complete = () => resolve({ selection: undefined }); });
+				navigationRequested.complete(token);
+				return navigation.p;
 			}
 		});
 		const { input } = fixture.createInput();
 		const resolution = input.resolve();
-		while (!complete) {
-			await timeout(0);
-		}
+		const pendingToken = await navigationRequested.p;
 		input.dispose();
-		assert.strictEqual(pendingToken?.isCancellationRequested, true);
+		assert.strictEqual(pendingToken.isCancellationRequested, true);
 		await resolution;
-		complete();
+		navigation.complete({ selection: undefined });
 		assert.strictEqual(input.navigation, undefined);
 		assert.strictEqual(fixture.outlineChanges(), 0);
 		assert.deepStrictEqual(unexpectedErrors, []);
@@ -329,27 +359,66 @@ suite('MainThreadCustomEditors', () => {
 	});
 
 	test('selection notifications during navigation resolution supersede its initial snapshot', async () => {
-		let publish: (() => void) | undefined;
-		let panelHandle: string | undefined;
+		const navigationRequested = new DeferredPromise<string>();
+		const navigation = new DeferredPromise<{ selection: undefined }>();
 		const fixture = createCustomEditors({
 			createCustomDocument: async () => ({ editable: false }), textEditor: true, capabilities: { supportsNavigation: true },
 			resolveNavigation: (handle) => {
-				panelHandle = handle;
-				return new Promise(resolve => { publish = () => resolve({ selection: undefined }); });
+				navigationRequested.complete(handle);
+				return navigation.p;
 			}
 		});
 		const { input } = fixture.createInput();
 		const resolution = input.resolve();
-		while (!publish) {
-			await timeout(0);
-		}
+		const panelHandle = await navigationRequested.p;
 		const selection = { selectionStartLineNumber: 1, selectionStartColumn: 1, positionLineNumber: 1, positionColumn: 3 };
-		fixture.customEditors.$onDidChangeCustomTextEditorSelection(panelHandle!, selection);
-		publish();
+		fixture.customEditors.$onDidChangeCustomTextEditorSelection(panelHandle, selection);
+		navigation.complete({ selection: undefined });
 		await resolution;
 		assert.strictEqual(input.navigation?.selection, selection);
 		input.dispose();
 		await timeout(0);
+	});
+
+	test('the outline of a custom editor shows while the extension resolves it, takes the updates of its panel, and goes when it fails, closes or loses its provider', async () => {
+		const pending: { handle: string; token: CancellationToken; result: DeferredPromise<boolean> }[] = [];
+		const fixture = createCustomEditors({
+			createCustomDocument: async () => ({ editable: false }), capabilities: { supportsOutline: true },
+			resolveOutline: (handle, token) => {
+				pending.push({ handle, token, result: new DeferredPromise<boolean>() });
+				return pending.at(-1)!.result.p;
+			}
+		});
+		const inputs = [1, 2, 3, 4].map(() => fixture.createInput().input);
+		const record = () => ({
+			outlines: inputs.map(input => input.outline?.symbols.map(symbol => symbol.name) ?? 'none'),
+			canceled: pending.map(({ token }) => token.isCancellationRequested),
+			outlineChanges: fixture.outlineChanges(),
+		});
+		for (const input of inputs) {
+			await input.resolve();
+		}
+		// Like the extension host, send the symbols of a panel before its outline resolves
+		fixture.customEditors.$onDidChangeCustomEditorOutline(pending[0].handle, 1, [{ id: 0, name: 'Introduction', kind: SymbolKind.String }], 0);
+		fixture.customEditors.$onDidChangeCustomEditorOutline(pending[3].handle, 1, [{ id: 0, name: 'Appendix', kind: SymbolKind.String }], 0);
+		const pendingResolution = record();
+		// The first resolves, the second fails, and the third closes while it resolves, which a late success doesn't undo
+		pending[0].result.complete(true);
+		pending[1].result.complete(false);
+		inputs[2].dispose();
+		pending[2].result.complete(true);
+		await timeout(0);
+		const resolved = record();
+		// The provider goes while the fourth resolves, and a late success doesn't bring the outlines back
+		fixture.customEditors.$unregisterEditorProvider(viewType);
+		pending[3].result.complete(true);
+		await timeout(0);
+		assert.deepStrictEqual({ pendingResolution, resolved, unregistered: record(), unexpectedErrors }, {
+			pendingResolution: { outlines: [['Introduction'], [], [], ['Appendix']], canceled: [false, false, false, false], outlineChanges: 4 },
+			resolved: { outlines: [['Introduction'], 'none', 'none', ['Appendix']], canceled: [false, true, true, false], outlineChanges: 6 },
+			unregistered: { outlines: ['none', 'none', 'none', 'none'], canceled: [true, true, true, true], outlineChanges: 8 },
+			unexpectedErrors: [],
+		});
 	});
 
 	test('custom editor pane accepts missing options when switching back to an open editor', async () => {
@@ -416,6 +485,24 @@ suite('MainThreadCustomEditors', () => {
 				'$resolveCustomEditor(/workspace/file.custom, webview#1)',
 				'$disposeCustomDocument(/workspace/file.custom)',
 			],
+			unexpectedErrors: [],
+		});
+	});
+
+	test('saves a readonly document as another file by copying it, replacing an existing file', async () => {
+		const customEditors = createCustomEditors({ createCustomDocument: async () => ({ editable: false }) });
+
+		const { input } = customEditors.createInput();
+		await input.resolve();
+		const model = await customEditors.models.get(resource, viewType);
+		const saved = await model?.saveCustomEditorAs(resource, URI.file('/workspace/copy.custom'));
+		input.dispose();
+		await timeout(0);
+
+		assert.deepStrictEqual({ saved, copies: customEditors.copies, unexpectedErrors }, {
+			saved: true,
+			// The save dialog already asked whether to replace an existing file
+			copies: ['copy(/workspace/file.custom, /workspace/copy.custom, overwrite: true)'],
 			unexpectedErrors: [],
 		});
 	});
